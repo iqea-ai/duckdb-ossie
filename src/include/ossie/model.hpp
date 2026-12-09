@@ -75,6 +75,26 @@ struct Field {
 	bool is_computed;
 };
 
+struct Metric {
+	string name;
+	//! Empty for model-scoped metrics; declaring dataset name for dataset-scoped metrics (`datasets[].metrics`).
+	string dataset;
+	ModelExpression expression;
+	//! Optional logical datatype
+	string datatype;
+	string display_name;
+	string description;
+	AIContext ai_context;
+	//! `extended_metadata` properties (never change query results)
+	bool hidden = false;
+	vector<string> group_labels;
+	string desired_direction;
+
+	string QualifiedName() const {
+		return dataset.empty() ? name : dataset + "." + name;
+	}
+};
+
 struct Dataset {
 	string name;
 	//! `source` exactly as in the spec
@@ -87,10 +107,17 @@ struct Dataset {
 	AIContext ai_context;
 	vector<Field> fields;
 	case_insensitive_map_t<idx_t> field_index;
+	vector<Metric> metrics;
+	case_insensitive_map_t<idx_t> metric_index;
 
 	const Field *FindField(const string &field_name) const {
 		auto entry = field_index.find(field_name);
 		return entry == field_index.end() ? nullptr : &fields[entry->second];
+	}
+
+	const Metric *FindMetric(const string &metric_name) const {
+		auto entry = metric_index.find(metric_name);
+		return entry == metric_index.end() ? nullptr : &metrics[entry->second];
 	}
 
 	//! Appends a field and keeps field_index in sync. Use this rather than touching fields directly.
@@ -118,20 +145,6 @@ struct Relationship {
 	AIContext ai_context;
 	//! Absent means ManyToOne per Ossie 0.3.0.dev0.
 	Cardinality cardinality = Cardinality::MANY_TO_ONE;
-};
-
-struct Metric {
-	string name;
-	ModelExpression expression;
-	//! Optional logical datatype
-	string datatype;
-	string display_name;
-	string description;
-	AIContext ai_context;
-	//! `extended_metadata` properties (never change query results)
-	bool hidden = false;
-	vector<string> group_labels;
-	string desired_direction;
 };
 
 struct Model {

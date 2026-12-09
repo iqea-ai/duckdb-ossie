@@ -102,8 +102,10 @@ void LoadFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk 
 	}
 
 	idx_t field_count = 0;
+	idx_t metric_count = model->metrics.size();
 	for (auto &dataset : model->datasets) {
 		field_count += dataset.fields.size();
+		metric_count += dataset.metrics.size();
 	}
 
 	output.data[0].Append(Value(model->name));
@@ -111,7 +113,7 @@ void LoadFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk 
 	output.data[2].Append(Value::BIGINT(static_cast<int64_t>(model->datasets.size())));
 	output.data[3].Append(Value::BIGINT(static_cast<int64_t>(field_count)));
 	output.data[4].Append(Value::BIGINT(static_cast<int64_t>(model->relationships.size())));
-	output.data[5].Append(Value::BIGINT(static_cast<int64_t>(model->metrics.size())));
+	output.data[5].Append(Value::BIGINT(static_cast<int64_t>(metric_count)));
 	output.CheckCardinality(1);
 
 	OssieState::Get(context).SetModel(std::move(model), bind_data.allow_filter_functions);

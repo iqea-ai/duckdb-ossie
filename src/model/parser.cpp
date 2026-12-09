@@ -574,6 +574,23 @@ void ValidateSourceShape(const string &source, const string &context) {
 	}
 }
 
+Metric ParseMetric(yyjson_val *item, const string &dataset_name) {
+	Metric metric;
+	auto owner = dataset_name.empty() ? string("metric") : StringUtil::Format("dataset \"%s\" metric", dataset_name);
+	metric.name = RequiredNonEmptyString(item, "name", owner);
+	metric.dataset = dataset_name;
+	auto metric_context = StringUtil::Format("metric \"%s\"", metric.QualifiedName());
+	metric.expression = ParseModelExpression(item, metric_context);
+	metric.datatype = OptionalString(item, "datatype");
+	ValidateDataType(metric.datatype, metric_context);
+	metric.display_name = OptionalString(item, "display_name");
+	metric.description = OptionalString(item, "description");
+	metric.ai_context = ParseAIContext(item, metric_context);
+	ParseMetricExtendedMetadata(item, metric, metric_context);
+	CheckNonportableExtensions(item, metric_context);
+	return metric;
+}
+
 //! Field expressions in Ossie 0.3.0.dev0 reference columns of the dataset's `source`, not other fields
 //! (core-spec/spec.md "Name Resolution", apache/ossie#486), so no intra-dataset field expansion is performed.
 Dataset ParseDataset(yyjson_val *dataset_obj, const RebindMap &rebind) {
@@ -611,6 +628,31 @@ Dataset ParseDataset(yyjson_val *dataset_obj, const RebindMap &rebind) {
 			}
 			result.field_index[field.name] = result.fields.size();
 			result.fields.push_back(std::move(field));
+		}
+	}
+
+	auto metrics = Member(dataset_obj, "metrics");
+	if (metrics && !yyjson_is_null(metrics)) {
+		if (!yyjson_is_arr(metrics)) {
+			throw InvalidInputException("ossie_load: %s field 'metrics' must be an array", context);
+		}
+		size_t idx, max;
+		yyjson_val *item;
+		yyjson_arr_foreach(metrics, idx, max, item) {
+			auto metric = ParseMetric(item, result.name);
+			if (result.metric_index.find(metric.name) != result.metric_index.end()) {
+				throw InvalidInputException("ossie_load: %s declares metric \"%s\" more than once", context,
+				                            metric.name);
+			}
+			// Rule 4 (core-spec/spec.md "Metric Scoping"): fields and dataset-scoped metrics share one namespace.
+			if (result.field_index.find(metric.name) != result.field_index.end()) {
+				throw InvalidInputException(
+				    "ossie_load: %s declares metric \"%s\", which collides with a field of the same name (fields and "
+				    "dataset-scoped metrics share one namespace)",
+				    context, metric.name);
+			}
+			result.metric_index[metric.name] = result.metrics.size();
+			result.metrics.push_back(std::move(metric));
 		}
 	}
 	return result;
@@ -769,18 +811,7 @@ Model ParseModel(const string &json_text, const RebindMap &rebind) {
 			throw InvalidInputException("ossie_load: %s field 'metrics' must be an array", context);
 		}
 		yyjson_arr_foreach(metrics, idx, max, item) {
-			Metric metric;
-			metric.name = RequiredNonEmptyString(item, "name", "metric");
-			auto metric_context = StringUtil::Format("metric \"%s\"", metric.name);
-			metric.expression = ParseModelExpression(item, metric_context);
-			metric.datatype = OptionalString(item, "datatype");
-			ValidateDataType(metric.datatype, metric_context);
-			metric.display_name = OptionalString(item, "display_name");
-			metric.description = OptionalString(item, "description");
-			metric.ai_context = ParseAIContext(item, metric_context);
-			ParseMetricExtendedMetadata(item, metric, metric_context);
-			CheckNonportableExtensions(item, metric_context);
-
+			auto metric = ParseMetric(item, string());
 			if (result.metric_index.find(metric.name) != result.metric_index.end()) {
 				throw InvalidInputException("ossie_load: %s declares metric \"%s\" more than once", context,
 				                            metric.name);

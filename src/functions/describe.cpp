@@ -16,8 +16,10 @@ namespace {
 struct DescribeGlobalState : public GlobalTableFunctionState {
 	shared_ptr<Model> model;
 	idx_t offset = 0;
-	//! Only ossie_fields uses this, to walk fields nested inside datasets.
+	//! Used by ossie_fields and ossie_metrics to walk entries nested inside datasets.
 	idx_t dataset_offset = 0;
+	//! Used by ossie_metrics to switch from model-scoped metrics to dataset-scoped metrics.
+	bool scanning_dataset_metrics = false;
 };
 
 unique_ptr<GlobalTableFunctionState> DescribeInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -189,24 +191,44 @@ unique_ptr<FunctionData> MetricsBind(ClientContext &context, TableFunctionBindIn
 	return nullptr;
 }
 
+void AppendMetricRow(DataChunk &output, const Metric &metric) {
+	output.data[0].Append(Value(metric.QualifiedName()));
+	output.data[1].Append(metric.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(metric.datatype));
+	output.data[2].Append(Value(metric.expression.sql));
+	output.data[3].Append(Value(metric.description));
+	output.data[4].Append(StringList(metric.ai_context.synonyms));
+	output.data[5].Append(metric.dataset.empty() ? Value(LogicalType::VARCHAR) : Value(metric.dataset));
+	output.data[6].Append(metric.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(metric.display_name));
+	output.data[7].Append(Value::BOOLEAN(metric.hidden));
+	output.data[8].Append(StringList(metric.group_labels));
+	output.data[9].Append(metric.desired_direction.empty() ? Value(LogicalType::VARCHAR)
+	                                                       : Value(metric.desired_direction));
+}
+
 void MetricsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<DescribeGlobalState>();
 	auto &metrics = state.model->metrics;
+	auto &datasets = state.model->datasets;
 
 	idx_t count = 0;
-	while (state.offset < metrics.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &metric = metrics[state.offset++];
-		output.data[0].Append(Value(metric.name));
-		output.data[1].Append(metric.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(metric.datatype));
-		output.data[2].Append(Value(metric.expression.sql));
-		output.data[3].Append(Value(metric.description));
-		output.data[4].Append(StringList(metric.ai_context.synonyms));
-		output.data[5].Append(Value(LogicalType::VARCHAR));
-		output.data[6].Append(metric.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(metric.display_name));
-		output.data[7].Append(Value::BOOLEAN(metric.hidden));
-		output.data[8].Append(StringList(metric.group_labels));
-		output.data[9].Append(metric.desired_direction.empty() ? Value(LogicalType::VARCHAR)
-		                                                       : Value(metric.desired_direction));
+	while (!state.scanning_dataset_metrics && count < STANDARD_VECTOR_SIZE) {
+		if (state.offset >= metrics.size()) {
+			state.scanning_dataset_metrics = true;
+			state.offset = 0;
+			state.dataset_offset = 0;
+			break;
+		}
+		AppendMetricRow(output, metrics[state.offset++]);
+		count++;
+	}
+	while (state.scanning_dataset_metrics && state.dataset_offset < datasets.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &dataset = datasets[state.dataset_offset];
+		if (state.offset >= dataset.metrics.size()) {
+			state.dataset_offset++;
+			state.offset = 0;
+			continue;
+		}
+		AppendMetricRow(output, dataset.metrics[state.offset++]);
 		count++;
 	}
 	output.CheckCardinality(count);

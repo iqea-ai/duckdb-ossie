@@ -1,6 +1,7 @@
 #include "ossie/dialect.hpp"
 #include "ossie/names.hpp"
 
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/literal.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
@@ -138,16 +140,29 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 		return nullptr;
 	}
 	auto name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
-	static const char *const LOWERED[] = {"nvl",       "iff",        "nvl2",       "zeroifnull", "nullifzero",
-	                                      "charindex", "startswith", "endswith",   "to_date",    "to_timestamp",
-	                                      "dateadd",   "datediff",   "date_trunc", "concat",     "greatest",
-	                                      "least",     "regexp_like"};
+	static const char *const LOWERED[] = {"nvl",       "iff",         "nvl2",       "zeroifnull", "nullifzero",
+	                                      "charindex", "startswith",  "endswith",   "to_date",    "to_timestamp",
+	                                      "dateadd",   "datediff",    "date_trunc", "concat",     "greatest",
+	                                      "least",     "regexp_like", "metric"};
 	bool lowered = false;
 	for (auto candidate : LOWERED) {
 		lowered = lowered || name == candidate;
 	}
 	if (!lowered) {
 		return nullptr;
+	}
+	if (name == "regexp_like") {
+		throw InvalidInputException(
+		    "%s calls REGEXP_LIKE, whose result OSSIE_SQL_2026 does not define: engines disagree on "
+		    "whether the pattern must match the whole string (Snowflake) or any part of it (Databricks, "
+		    "BigQuery). Use LIKE, or give the expression an ANSI_SQL variant that says which you mean",
+		    context);
+	}
+	if (name == "metric") {
+		throw InvalidInputException(
+		    "%s calls METRIC(), which is reserved in OSSIE_SQL_2026 for Layer 2 metric definitions and must not be "
+		    "called in model expressions",
+		    context);
 	}
 	// Only now take the arguments out: a call left as it is must keep them. A named argument (name := value)
 	// is not part of the language, so such a call is left for DuckDB's binder to judge.
@@ -243,13 +258,6 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 		}
 		return NullIfAnyNull(args, Call(name, std::move(copies)));
 	}
-	if (name == "regexp_like") {
-		throw InvalidInputException(
-		    "%s calls REGEXP_LIKE, whose result OSSIE_SQL_2026 does not define: engines disagree on "
-		    "whether the pattern must match the whole string (Snowflake) or any part of it (Databricks, "
-		    "BigQuery). Use LIKE, or give the expression an ANSI_SQL variant that says which you mean",
-		    context);
-	}
 	return nullptr;
 }
 
@@ -279,6 +287,18 @@ void Lower(unique_ptr<ParsedExpression> &expr, const string &context) {
 	case ExpressionClass::CAST:
 		LowerCast(expr->Cast<CastExpression>());
 		break;
+	case ExpressionClass::WINDOW: {
+		auto &window = expr->Cast<WindowExpression>();
+		auto &qualified = window.GetQualifiedName();
+		if (qualified.Schema().empty() && qualified.Catalog().empty() &&
+		    StringUtil::CIEquals(window.FunctionName().GetIdentifierName(), "metric")) {
+			throw InvalidInputException(
+			    "%s calls METRIC(), which is reserved in OSSIE_SQL_2026 for Layer 2 metric definitions and must not be "
+			    "called in model expressions",
+			    context);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -288,6 +308,14 @@ void Lower(unique_ptr<ParsedExpression> &expr, const string &context) {
 
 void LowerOssieSql2026(unique_ptr<ParsedExpression> &expr, const string &context) {
 	Lower(expr, context);
+}
+
+bool IsAggregateName(const string &name) {
+	static const case_insensitive_set_t AGGREGATES {
+	    "sum",     "count",    "avg",        "min",      "max",        "stddev",  "median",
+	    "mode",    "variance", "string_agg", "list",     "first",      "last",    "bool_and",
+	    "bool_or", "arg_max",  "arg_min",    "quantile", "count_star", "product", "histogram"};
+	return AGGREGATES.find(name) != AGGREGATES.end();
 }
 
 } // namespace ossie

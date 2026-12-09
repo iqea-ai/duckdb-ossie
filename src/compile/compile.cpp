@@ -73,7 +73,94 @@ void InlineFields(const Model &model, unique_ptr<ParsedExpression> &expr) {
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { InlineFields(model, child); });
 }
 
+bool IsAggCall(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &func = expr.Cast<FunctionExpression>();
+	auto &qname = func.GetQualifiedName();
+	if (func.IsOperator() || !qname.Catalog().empty() || !qname.Schema().empty()) {
+		return false;
+	}
+	return StringUtil::CIEquals(func.FunctionName().GetIdentifierName(), "agg");
+}
+
+//! Expands a dataset-scoped metric expression against its declaring dataset:
+//! - unqualified field name -> the field's expression qualified to `dataset`
+//! - `source.column` -> direct physical column `<dataset>.<column>` without field expansion
+void ExpandDatasetMetricExpr(const Dataset &dataset, unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &colref = expr->Cast<ColumnRefExpression>();
+		auto names = ColumnNames(colref);
+		if (names.size() == 1) {
+			auto field = dataset.FindField(names[0]);
+			if (field) {
+				auto replacement = field->expression.tree->Copy();
+				QualifyColumns(replacement, AliasFor(dataset));
+				expr = std::move(replacement);
+			}
+			return;
+		}
+		if (names.size() == 2 && StringUtil::CIEquals(names[0], "source")) {
+			expr = make_uniq<ColumnRefExpression>(Identifier(names[1]), Identifier(AliasFor(dataset)));
+			return;
+		}
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { ExpandDatasetMetricExpr(dataset, child); });
+}
+
+//! Single-pass expansion for a model-scoped metric expression:
+//! - `AGG(dataset.metric)` -> expanded dataset-scoped metric (never re-inlined so `source.column` stays raw)
+//! - `dataset.field` -> the field's expression qualified to `dataset`
+void InlineModelMetricExpr(const Model &model, unique_ptr<ParsedExpression> &expr) {
+	if (IsAggCall(*expr)) {
+		auto &func = expr->Cast<FunctionExpression>();
+		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
+		auto names = ColumnNames(arg_ref);
+		auto dataset = model.FindDataset(names[0]);
+		auto dataset_metric = dataset ? dataset->FindMetric(names[1]) : nullptr;
+		if (dataset && dataset_metric) {
+			auto replacement = dataset_metric->expression.tree->Copy();
+			ExpandDatasetMetricExpr(*dataset, replacement);
+			expr = std::move(replacement);
+		}
+		return;
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &colref = expr->Cast<ColumnRefExpression>();
+		if (ColumnNames(colref).size() == 2) {
+			auto dataset = model.FindDataset(ColumnNames(colref)[0]);
+			if (!dataset) {
+				return;
+			}
+			auto field = dataset->FindField(ColumnNames(colref)[1]);
+			if (!field) {
+				expr =
+				    make_uniq<ColumnRefExpression>(Identifier(ColumnNames(colref)[1]), Identifier(AliasFor(*dataset)));
+				return;
+			}
+			auto replacement = field->expression.tree->Copy();
+			QualifyColumns(replacement, AliasFor(*dataset));
+			expr = std::move(replacement);
+			return;
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { InlineModelMetricExpr(model, child); });
+}
+
 void CollectDatasets(const ParsedExpression &expr, case_insensitive_set_t &datasets) {
+	if (IsAggCall(expr)) {
+		auto &func = expr.Cast<FunctionExpression>();
+		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
+		auto names = ColumnNames(arg_ref);
+		if (names.size() == 2) {
+			datasets.insert(names[0]);
+		}
+		return;
+	}
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
 		if (ColumnNames(colref).size() == 2) {
@@ -116,7 +203,54 @@ vector<string> MetricNames(const Model &model) {
 	for (auto &metric : model.metrics) {
 		names.push_back(metric.name);
 	}
+	for (auto &dataset : model.datasets) {
+		for (auto &metric : dataset.metrics) {
+			names.push_back(metric.QualifiedName());
+		}
+	}
 	return names;
+}
+
+const Metric *ResolveMetricRequest(const Model &model, const string &request) {
+	if (auto root = model.FindMetric(request)) {
+		return root;
+	}
+	// Match exact unquoted `dataset.metric` first so `ossie_metrics().name` is always directly queryable,
+	// even when dataset or metric names are SQL keywords or contain spaces.
+	const Metric *matched = nullptr;
+	for (auto &dataset : model.datasets) {
+		if (request.size() > dataset.name.size() + 1 && request[dataset.name.size()] == '.' &&
+		    StringUtil::CIEquals(request.substr(0, dataset.name.size()), dataset.name)) {
+			if (auto metric = dataset.FindMetric(request.substr(dataset.name.size() + 1))) {
+				if (matched) {
+					matched = nullptr;
+					break;
+				}
+				matched = metric;
+			}
+		}
+	}
+	if (matched) {
+		return matched;
+	}
+	vector<unique_ptr<ParsedExpression>> parsed;
+	try {
+		parsed = Parser::GetBuiltinParser().ParseExpressionList(request);
+	} catch (const ParserException &) {
+		return nullptr;
+	}
+	if (parsed.size() != 1 || parsed[0]->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return nullptr;
+	}
+	auto names = ColumnNames(parsed[0]->Cast<ColumnRefExpression>());
+	if (names.size() == 1) {
+		return model.FindMetric(names[0]);
+	}
+	if (names.size() == 2) {
+		auto dataset = model.FindDataset(names[0]);
+		return dataset ? dataset->FindMetric(names[1]) : nullptr;
+	}
+	return nullptr;
 }
 
 vector<string> DimensionNames(const Model &model) {
@@ -124,6 +258,16 @@ vector<string> DimensionNames(const Model &model) {
 	for (auto &dataset : model.datasets) {
 		for (auto &field : dataset.fields) {
 			names.push_back(dataset.name + "." + field.name);
+		}
+	}
+	return names;
+}
+
+vector<string> FilterTwoPartNames(const Model &model) {
+	auto names = DimensionNames(model);
+	for (auto &dataset : model.datasets) {
+		for (auto &metric : dataset.metrics) {
+			names.push_back(metric.QualifiedName());
 		}
 	}
 	return names;
@@ -253,14 +397,16 @@ case_insensitive_set_t SafelyReachable(const Model &model, const string &root) {
 	return visited;
 }
 
-//! Named aggregates recognised in a filter, which routes the predicate to HAVING. Not exhaustive:
-//! anything missed lands in WHERE and DuckDB rejects it with its own message.
-bool IsAggregateName(const string &name) {
-	static const case_insensitive_set_t AGGREGATES {
-	    "sum",     "count",    "avg",        "min",      "max",        "stddev",  "median",
-	    "mode",    "variance", "string_agg", "list",     "first",      "last",    "bool_and",
-	    "bool_or", "arg_max",  "arg_min",    "quantile", "count_star", "product", "histogram"};
-	return AGGREGATES.find(name) != AGGREGATES.end();
+bool IsUnqualifiedAggregate(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &func = expr.Cast<FunctionExpression>();
+	auto &qname = func.GetQualifiedName();
+	if (func.IsOperator() || !qname.Catalog().empty() || !qname.Schema().empty()) {
+		return false;
+	}
+	return IsAggregateName(func.FunctionName().GetIdentifierName());
 }
 
 //! Filters come from the caller, so they are allowlisted: operators always, named calls on request,
@@ -278,14 +424,18 @@ void CheckFilterNode(const ParsedExpression &expr, const string &request, const 
 		return;
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr.Cast<FunctionExpression>();
+		if (IsAggCall(expr)) {
+			throw InvalidInputException("ossie: filter \"%s\" calls AGG(), which is only valid inside metric "
+			                            "expressions",
+			                            request);
+		}
 		// Arithmetic, || and LIKE all arrive here with is_operator set.
-		auto &name = function.FunctionName().GetIdentifierName();
-		if (function.IsOperator() || IsAggregateName(name) || options.allow_filter_functions) {
+		if (function.IsOperator() || IsUnqualifiedAggregate(expr) || options.allow_filter_functions) {
 			return;
 		}
 		throw InvalidInputException("ossie: filter \"%s\" calls function \"%s\". Load the model with "
 		                            "allow_filter_functions => true to permit function calls in filters",
-		                            request, name);
+		                            request, function.GetQualifiedName().ToString());
 	}
 	case ExpressionClass::SUBQUERY:
 		throw InvalidInputException("ossie: filter \"%s\" contains a subquery, which could read tables the "
@@ -337,12 +487,41 @@ const WindowExpression *FindWindow(const ParsedExpression &expr) {
 	return found;
 }
 
+void CheckNoWindowMetric(const ParsedExpression &expr, const string &metric_name) {
+	auto window = FindWindow(expr);
+	if (window) {
+		throw InvalidInputException(
+		    "ossie: metric \"%s\" uses the window function %s, whose result changes with the dimensions "
+		    "requested in a way the model does not define: the rows it runs over depend on the request, but "
+		    "its partition and order are fixed in the metric. Window metrics are not supported yet",
+		    metric_name, StringUtil::Upper(window->FunctionName().GetIdentifierName()));
+	}
+}
+
 //! Collects the grain of every aggregate in a metric. An aggregate with no column reference, such
-//! as COUNT(*), names no dataset and is recorded separately.
+//! as COUNT(*), inherits `default_grain` for dataset-scoped metrics and is recorded separately for
+//! model-scoped metrics. `AGG(dataset.metric)` inherits grain from the dataset-scoped metric's aggregates.
 void CollectGrains(const Model &model, const ParsedExpression &expr, const string &metric_name,
-                   case_insensitive_set_t &grains, bool &has_grainless) {
-	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
-	    IsAggregateName(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName())) {
+                   case_insensitive_set_t &grains, bool &has_grainless, const string &default_grain = string()) {
+	if (IsAggCall(expr)) {
+		auto &func = expr.Cast<FunctionExpression>();
+		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
+		auto names = ColumnNames(arg_ref);
+		if (names.size() == 2) {
+			auto dataset = model.FindDataset(names[0]);
+			auto dataset_metric = dataset ? dataset->FindMetric(names[1]) : nullptr;
+			if (dataset && dataset_metric) {
+				CollectGrains(model, *dataset_metric->expression.tree, dataset_metric->QualifiedName(), grains,
+				              has_grainless, dataset->name);
+			}
+		}
+		return;
+	}
+	if (IsUnqualifiedAggregate(expr)) {
+		if (!default_grain.empty()) {
+			grains.insert(default_grain);
+			return;
+		}
 		case_insensitive_set_t datasets;
 		CollectDatasets(expr, datasets);
 		if (datasets.empty()) {
@@ -352,8 +531,9 @@ void CollectGrains(const Model &model, const ParsedExpression &expr, const strin
 		}
 		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { CollectGrains(model, child, metric_name, grains, has_grainless); });
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
+		CollectGrains(model, child, metric_name, grains, has_grainless, default_grain);
+	});
 }
 
 struct Filter {
@@ -361,12 +541,17 @@ struct Filter {
 	//! Aggregates cannot appear in WHERE, so such a predicate goes to HAVING whole rather than
 	//! being split -- HAVING may also reference grouped columns, so the halves stay valid together.
 	bool is_aggregate = false;
+	//! Datasets referenced via dataset-scoped metrics or AGG() calls (even if the metric is COUNT(*)).
+	case_insensitive_set_t referenced_datasets;
+	//! Grains of any metrics referenced inside this filter (must match the query's grain).
+	case_insensitive_set_t metric_grains;
 };
 
-//! Resolves the names inside a filter: `dataset.field` inlines to the field's expression, and a
-//! bare metric name inlines to the metric's, which makes the predicate an aggregate.
+//! Resolves the names inside a filter: `dataset.field` inlines to the field's expression, while a
+//! bare model metric or `dataset.metric` inlines to the metric's expression and routes to HAVING.
 void ResolveFilterNames(const Model &model, unique_ptr<ParsedExpression> &expr, const string &request,
-                        bool &is_aggregate) {
+                        bool &is_aggregate, case_insensitive_set_t &referenced_datasets,
+                        case_insensitive_set_t &metric_grains, bool inside_aggregate = false) {
 	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &colref = expr->Cast<ColumnRefExpression>();
 		if (ColumnNames(colref).size() == 1) {
@@ -378,8 +563,18 @@ void ResolveFilterNames(const Model &model, unique_ptr<ParsedExpression> &expr, 
 				    request, ColumnNames(colref)[0],
 				    StringUtil::CandidatesErrorMessage(MetricNames(model), ColumnNames(colref)[0], "Did you mean"));
 			}
+			if (inside_aggregate) {
+				throw InvalidInputException(
+				    "ossie: filter \"%s\" references metric \"%s\" inside an aggregate function, which is not allowed "
+				    "(metrics are already aggregated)",
+				    request, metric->name);
+			}
+			bool unused_grainless = false;
+			CollectGrains(model, *metric->expression.tree, metric->name, metric_grains, unused_grainless);
+			CollectDatasets(*metric->expression.tree, referenced_datasets);
 			auto replacement = metric->expression.tree->Copy();
-			InlineFields(model, replacement);
+			InlineModelMetricExpr(model, replacement);
+			CheckNoWindowMetric(*replacement, metric->name);
 			expr = std::move(replacement);
 			is_aggregate = true;
 			return;
@@ -395,25 +590,53 @@ void ResolveFilterNames(const Model &model, unique_ptr<ParsedExpression> &expr, 
 			                            "not declare",
 			                            request, ColumnNames(colref)[0]);
 		}
-		if (!dataset->FindField(ColumnNames(colref)[1])) {
-			throw InvalidInputException(
-			    "ossie: filter \"%s\" references \"%s.%s\", which the model does not declare.%s", request,
-			    ColumnNames(colref)[0], ColumnNames(colref)[1],
-			    StringUtil::CandidatesErrorMessage(
-			        DimensionNames(model), ColumnNames(colref)[0] + "." + ColumnNames(colref)[1], "Did you mean"));
+		if (auto field = dataset->FindField(ColumnNames(colref)[1])) {
+			auto replacement = field->expression.tree->Copy();
+			QualifyColumns(replacement, AliasFor(*dataset));
+			expr = std::move(replacement);
+			referenced_datasets.insert(dataset->name);
+			return;
 		}
-		auto replacement = dataset->FindField(ColumnNames(colref)[1])->expression.tree->Copy();
-		QualifyColumns(replacement, AliasFor(*dataset));
-		expr = std::move(replacement);
-		return;
+		if (auto dataset_metric = dataset->FindMetric(ColumnNames(colref)[1])) {
+			if (inside_aggregate) {
+				throw InvalidInputException(
+				    "ossie: filter \"%s\" references metric \"%s\" inside an aggregate function, which is not allowed "
+				    "(metrics are already aggregated)",
+				    request, dataset_metric->QualifiedName());
+			}
+			bool unused_grainless = false;
+			CollectGrains(model, *dataset_metric->expression.tree, dataset_metric->QualifiedName(), metric_grains,
+			              unused_grainless, dataset->name);
+			auto replacement = dataset_metric->expression.tree->Copy();
+			ExpandDatasetMetricExpr(*dataset, replacement);
+			CheckNoWindowMetric(*replacement, dataset_metric->QualifiedName());
+			expr = std::move(replacement);
+			referenced_datasets.insert(dataset->name);
+			is_aggregate = true;
+			return;
+		}
+		throw InvalidInputException(
+		    "ossie: filter \"%s\" references \"%s.%s\", which the model does not declare.%s", request,
+		    ColumnNames(colref)[0], ColumnNames(colref)[1],
+		    StringUtil::CandidatesErrorMessage(FilterTwoPartNames(model),
+		                                       ColumnNames(colref)[0] + "." + ColumnNames(colref)[1], "Did you mean"));
 	}
 
-	if (expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
-	    IsAggregateName(expr->Cast<FunctionExpression>().FunctionName().GetIdentifierName())) {
+	if (IsUnqualifiedAggregate(*expr)) {
 		is_aggregate = true;
+		case_insensitive_set_t arg_datasets;
+		ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+			ResolveFilterNames(model, child, request, is_aggregate, arg_datasets, metric_grains, true);
+		});
+		referenced_datasets.insert(arg_datasets.begin(), arg_datasets.end());
+		if (!arg_datasets.empty()) {
+			metric_grains.insert(AggregateGrain(model, arg_datasets, request));
+		}
+		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { ResolveFilterNames(model, child, request, is_aggregate); });
+	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+		ResolveFilterNames(model, child, request, is_aggregate, referenced_datasets, metric_grains, inside_aggregate);
+	});
 }
 
 void CheckFilterTree(const ParsedExpression &expr, const string &request, const CompileOptions &options) {
@@ -443,7 +666,8 @@ Filter ResolveFilter(const Model &model, const string &request, const CompileOpt
 	// policy check, which judges what the caller wrote, and before names are resolved, since the bare date part
 	// in DATEADD(day, ...) is not a name.
 	LowerOssieSql2026(result.expr, StringUtil::Format("ossie: filter \"%s\"", request));
-	ResolveFilterNames(model, result.expr, request, result.is_aggregate);
+	ResolveFilterNames(model, result.expr, request, result.is_aggregate, result.referenced_datasets,
+	                   result.metric_grains);
 	return result;
 }
 
@@ -580,34 +804,38 @@ unique_ptr<SelectStatement> Compile(const Model &model, const vector<string> &me
 	vector<unique_ptr<ParsedExpression>> metric_expressions;
 
 	for (auto &metric_name : metrics) {
-		auto metric = model.FindMetric(metric_name);
+		auto metric = ResolveMetricRequest(model, metric_name);
 		if (!metric) {
 			throw InvalidInputException(
 			    "ossie: model \"%s\" has no metric named \"%s\".%s", model.name, metric_name,
 			    StringUtil::CandidatesErrorMessage(MetricNames(model), metric_name, "Did you mean"));
 		}
+		auto qualified_name = metric->QualifiedName();
+		auto expr = metric->expression.tree->Copy();
+		bool metric_grainless = false;
+
+		if (!metric->dataset.empty()) {
+			auto dataset = model.FindDataset(metric->dataset);
+			CollectGrains(model, *metric->expression.tree, qualified_name, grains, metric_grainless, dataset->name);
+			metric_datasets.insert(dataset->name);
+			ExpandDatasetMetricExpr(*dataset, expr);
+		} else {
+			CollectGrains(model, *metric->expression.tree, qualified_name, grains, metric_grainless);
+			CollectDatasets(*metric->expression.tree, metric_datasets);
+			InlineModelMetricExpr(model, expr);
+		}
+
 		// Refused rather than computed: grouped by date and category, a running total ordered by date
 		// alone runs across categories, and ties on date make the order, and so the number, arbitrary.
-		auto window = FindWindow(*metric->expression.tree);
-		if (window) {
-			throw InvalidInputException(
-			    "ossie: metric \"%s\" uses the window function %s, whose result changes with the dimensions "
-			    "requested in a way the model does not define: the rows it runs over depend on the request, but "
-			    "its partition and order are fixed in the metric. Window metrics are not supported yet",
-			    metric->name, StringUtil::Upper(window->FunctionName().GetIdentifierName()));
-		}
+		// Checked after AGG(dataset.metric) expansion so a window inside a referenced dataset metric is also caught.
+		CheckNoWindowMetric(*expr, qualified_name);
 
-		bool metric_grainless = false;
-		CollectGrains(model, *metric->expression.tree, metric->name, grains, metric_grainless);
-		CollectDatasets(*metric->expression.tree, metric_datasets);
 		if (metric_grainless) {
 			has_grainless = true;
-			grainless_metric = metric->name;
+			grainless_metric = qualified_name;
 		}
 
-		auto expr = metric->expression.tree->Copy();
-		InlineFields(model, expr);
-		expr->SetAlias(Identifier(metric->name));
+		expr->SetAlias(Identifier(qualified_name));
 		metric_expressions.push_back(std::move(expr));
 	}
 
@@ -668,7 +896,18 @@ unique_ptr<SelectStatement> Compile(const Model &model, const vector<string> &me
 	// Filters may reference datasets nothing else does, which pulls in a join.
 	for (auto &request : filters) {
 		auto filter = ResolveFilter(model, request, options);
-		case_insensitive_set_t referenced;
+		for (auto &filter_grain : filter.metric_grains) {
+			if (!StringUtil::CIEquals(filter_grain, root.name)) {
+				case_insensitive_set_t combined = grains;
+				combined.insert(filter.metric_grains.begin(), filter.metric_grains.end());
+				auto names = SortedNames(combined);
+				throw InvalidInputException(
+				    "ossie: filter \"%s\" aggregates at a different grain (%s) than the query (%s). Computing "
+				    "them together needs one aggregate per grain, which is not supported yet",
+				    request, StringUtil::Join(names, ", "), root.name);
+			}
+		}
+		case_insensitive_set_t referenced = filter.referenced_datasets;
 		CollectDatasets(*filter.expr, referenced);
 		for (auto &name : SortedNames(referenced)) {
 			AddRequired(required, required_seen, name, root.name);

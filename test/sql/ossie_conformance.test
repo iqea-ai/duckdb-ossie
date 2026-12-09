@@ -67,12 +67,17 @@ SELECT ossie_compile(['total_revenue'], ['customers.segment'], []);
 SELECT customers.c_mktsegment AS "customers.segment", sum((orders.total_cents / 100.0)) AS total_revenue FROM (sales.main.orders AS orders INNER JOIN sales.main.customers AS customers ON ((orders.o_custkey = customers.c_custkey))) GROUP BY customers.c_mktsegment
 
 # --- upstream's own example model -------------------------------------------------------------------
-# The file the flat document shape was introduced with. Its plain metrics compile exactly as our
-# reference model's do.
+# The file the flat document shape was introduced with. Its plain metrics (8 model-scoped + 1
+# dataset-scoped store_sales.total_quantity = 9) compile cleanly.
 query TTIIII
 CALL ossie_load('test/fixtures/conformance/examples/tpcds_semantic_model.yaml', rebind => MAP{'tpcds.public': 'tpcds.main'});
 ----
-tpcds_retail_model	0.3.0.dev0	5	32	4	8
+tpcds_retail_model	0.3.0.dev0	5	32	4	9
+
+query T
+SELECT ossie_compile(['store_sales.total_quantity'], ['store.s_state'], []);
+----
+SELECT store.s_state AS "store.s_state", sum(store_sales.ss_quantity) AS "store_sales.total_quantity" FROM (tpcds.main.store_sales AS store_sales INNER JOIN tpcds.main.store AS store ON ((store_sales.ss_store_sk = store.s_store_sk))) GROUP BY store.s_state
 
 query T
 SELECT ossie_compile(['total_sales'], ['store.s_state'], []);

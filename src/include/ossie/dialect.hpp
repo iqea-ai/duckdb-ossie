@@ -27,5 +27,8 @@ constexpr const char *ANSI_SQL = "ANSI_SQL";
 //! prefixes it, "ossie_load: field ..." at load or "ossie: filter ..." for a request.
 void LowerOssieSql2026(unique_ptr<ParsedExpression> &expr, const string &context);
 
+//! Named SQL aggregate functions recognized across validation, grain analysis, and filter routing.
+bool IsAggregateName(const string &name);
+
 } // namespace ossie
 } // namespace duckdb
