@@ -3,11 +3,14 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/parser/literal.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -55,9 +58,7 @@ void InlineFields(const Model &model, unique_ptr<ParsedExpression> &expr) {
 			}
 			auto field = dataset->FindField(ColumnNames(colref)[1]);
 			if (!field) {
-				// The Ossie schema does not require that every column a model expression names be
-				// declared as a field, and real models rely on that. Such a name is a physical
-				// column: qualify it to the bound alias and let DuckDB's binder resolve it.
+				// Already qualified to a physical column (e.g. from an already-inlined field expression).
 				expr =
 				    make_uniq<ColumnRefExpression>(Identifier(ColumnNames(colref)[1]), Identifier(AliasFor(*dataset)));
 				return;
@@ -145,6 +146,33 @@ struct Dimension {
 };
 
 Dimension ResolveDimension(const Model &model, const string &request) {
+	// Match exact unquoted `dataset.field` first so SQL keywords (`order.group`) and spaces in names work
+	// without requiring callers to SQL-quote them; fall back to the SQL parser for quoted forms (`"order"."group"`).
+	const Dataset *matched_dataset = nullptr;
+	const Field *matched_field = nullptr;
+	for (auto &dataset : model.datasets) {
+		if (request.size() > dataset.name.size() + 1 && request[dataset.name.size()] == '.' &&
+		    StringUtil::CIEquals(request.substr(0, dataset.name.size()), dataset.name)) {
+			if (auto field = dataset.FindField(request.substr(dataset.name.size() + 1))) {
+				if (matched_dataset) {
+					matched_dataset = nullptr;
+					matched_field = nullptr;
+					break;
+				}
+				matched_dataset = &dataset;
+				matched_field = field;
+			}
+		}
+	}
+	if (matched_dataset && matched_field) {
+		Dimension result;
+		result.dataset = matched_dataset;
+		result.expr = matched_field->expression.tree->Copy();
+		QualifyColumns(result.expr, AliasFor(*matched_dataset));
+		result.alias = request;
+		return result;
+	}
+
 	vector<unique_ptr<ParsedExpression>> parsed;
 	try {
 		parsed = Parser::GetBuiltinParser().ParseExpressionList(request);
@@ -189,9 +217,8 @@ bool FansOut(const Relationship &relationship, bool moving_to_target) {
 		return !moving_to_target;
 	case Cardinality::ONE_TO_MANY:
 		return moving_to_target;
-	default:
-		return true;
 	}
+	return true;
 }
 
 //! Datasets joinable to `root` by cardinality-preserving edges, root included. The property
@@ -201,6 +228,9 @@ case_insensitive_set_t SafelyReachable(const Model &model, const string &root) {
 	vector<string> queue {root};
 	for (idx_t head = 0; head < queue.size(); head++) {
 		for (auto &relationship : model.relationships) {
+			if (StringUtil::CIEquals(relationship.from_dataset, relationship.to_dataset)) {
+				continue;
+			}
 			string other;
 			bool moving_to_target;
 			if (StringUtil::CIEquals(relationship.from_dataset, queue[head])) {
@@ -422,18 +452,17 @@ struct PlannedJoin {
 	const Dataset *dataset;
 };
 
-//! Executes BFS through the relationship graph outward from the metric's dataset, returning the joins needed to
-//! reach every required dataset. Refuses ambiguous joins (when multiple routes to join two datasets exist).
-vector<PlannedJoin> PlanJoins(const Model &model, const Dataset &root, const vector<string> &required) {
-	case_insensitive_set_t required_lookup(required.begin(), required.end());
-	case_insensitive_map_t<const Relationship *> parent_edge;
-	case_insensitive_map_t<string> parent;
-	case_insensitive_set_t visited {root.name};
-	vector<string> queue {root.name};
-
+//! True if `target` is still reachable from `root` when `skip` is removed from the relationship graph.
+//! An undirected simple path from `root` to `target` is unique iff every edge on it is a bridge between them.
+bool ReachableWithout(const Model &model, const string &root, const string &target, const Relationship *skip) {
+	case_insensitive_set_t visited {root};
+	vector<string> queue {root};
 	for (idx_t head = 0; head < queue.size(); head++) {
 		auto current = queue[head];
 		for (auto &relationship : model.relationships) {
+			if (&relationship == skip || StringUtil::CIEquals(relationship.from_dataset, relationship.to_dataset)) {
+				continue;
+			}
 			string other;
 			if (StringUtil::CIEquals(relationship.from_dataset, current)) {
 				other = relationship.to_dataset;
@@ -442,29 +471,49 @@ vector<PlannedJoin> PlanJoins(const Model &model, const Dataset &root, const vec
 			} else {
 				continue;
 			}
+			if (StringUtil::CIEquals(other, target)) {
+				return true;
+			}
+			if (visited.insert(other).second) {
+				queue.push_back(other);
+			}
+		}
+	}
+	return false;
+}
 
-			if (visited.find(other) == visited.end()) {
-				visited.insert(other);
+//! Executes BFS through the relationship graph outward from the metric's dataset, returning the joins needed to
+//! reach every required dataset. Refuses ambiguous joins (when more than one simple path connects root to a
+//! required dataset, including diamonds through intermediate datasets, without false positives from unused cycles).
+vector<PlannedJoin> PlanJoins(const Model &model, const Dataset &root, const vector<string> &required) {
+	case_insensitive_map_t<const Relationship *> parent_edge;
+	case_insensitive_map_t<string> parent;
+	case_insensitive_set_t visited {root.name};
+	vector<string> queue {root.name};
+
+	for (idx_t head = 0; head < queue.size(); head++) {
+		auto current = queue[head];
+		for (auto &relationship : model.relationships) {
+			if (StringUtil::CIEquals(relationship.from_dataset, relationship.to_dataset)) {
+				continue;
+			}
+			string other;
+			if (StringUtil::CIEquals(relationship.from_dataset, current)) {
+				other = relationship.to_dataset;
+			} else if (StringUtil::CIEquals(relationship.to_dataset, current)) {
+				other = relationship.from_dataset;
+			} else {
+				continue;
+			}
+			if (visited.insert(other).second) {
 				parent_edge[other] = &relationship;
 				parent[other] = current;
 				queue.push_back(other);
-				continue;
-			}
-			// A second edge into an already-reached dataset means two routes exist, and they can
-			// produce different numbers. We refuse this ambiguous case.
-			auto reached_by = parent_edge.find(other);
-			auto came_by = parent_edge.find(current);
-			bool is_tree_edge = (reached_by != parent_edge.end() && reached_by->second == &relationship) ||
-			                    (came_by != parent_edge.end() && came_by->second == &relationship);
-			if (!is_tree_edge && required_lookup.find(other) != required_lookup.end()) {
-				throw InvalidInputException("ossie: more than one join path connects \"%s\" to \"%s\"; "
-				                            "the model must disambiguate before this can be answered",
-				                            root.name, other);
 			}
 		}
 	}
 
-	// Collect the tree edges on the path from each required dataset back to the root.
+	// Collect the tree edges on the path from each required dataset back to the root, verifying uniqueness.
 	vector<PlannedJoin> joins;
 	case_insensitive_set_t added;
 	for (auto &name : required) {
@@ -474,6 +523,13 @@ vector<PlannedJoin> PlanJoins(const Model &model, const Dataset &root, const vec
 		vector<string> path;
 		for (auto node = name; !StringUtil::CIEquals(node, root.name); node = parent[node]) {
 			path.push_back(node);
+		}
+		for (auto &node : path) {
+			if (ReachableWithout(model, root.name, name, parent_edge[node])) {
+				throw InvalidInputException("ossie: more than one join path connects \"%s\" to \"%s\"; "
+				                            "the model must disambiguate before this can be answered",
+				                            root.name, name);
+			}
 		}
 		// Root-first, so every join attaches to a dataset already in the tree.
 		for (auto entry = path.rbegin(); entry != path.rend(); ++entry) {
@@ -485,13 +541,17 @@ vector<PlannedJoin> PlanJoins(const Model &model, const Dataset &root, const vec
 	return joins;
 }
 
-unique_ptr<ParsedExpression> JoinCondition(const Relationship &relationship) {
+unique_ptr<ParsedExpression> JoinCondition(const Model &model, const Relationship &relationship) {
 	unique_ptr<ParsedExpression> condition;
 	for (idx_t i = 0; i < relationship.from_columns.size(); i++) {
-		auto left = make_uniq<ColumnRefExpression>(Identifier(relationship.from_columns[i]),
-		                                           Identifier(relationship.from_dataset));
-		auto right =
+		unique_ptr<ParsedExpression> left = make_uniq<ColumnRefExpression>(Identifier(relationship.from_columns[i]),
+		                                                                   Identifier(relationship.from_dataset));
+		unique_ptr<ParsedExpression> right =
 		    make_uniq<ColumnRefExpression>(Identifier(relationship.to_columns[i]), Identifier(relationship.to_dataset));
+		// Ossie 0.3.0.dev0 relationship from_columns / to_columns name dataset fields, not source columns,
+		// so each side must be expanded to its field expression against the bound source alias.
+		InlineFields(model, left);
+		InlineFields(model, right);
 		auto equality =
 		    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, std::move(left), std::move(right));
 		if (!condition) {
@@ -584,7 +644,14 @@ unique_ptr<SelectStatement> Compile(const Model &model, const vector<string> &me
 		auto index = select->select_list.size();
 		dimension.expr->SetAlias(Identifier(dimension.alias));
 		select->select_list.push_back(std::move(dimension.expr));
-		select->groups.group_expressions.push_back(select->select_list[index]->Copy());
+		auto group_expr = select->select_list[index]->Copy();
+		// DuckDB interprets a bare integer literal in GROUP BY as a 1-based SELECT-list ordinal;
+		// casting keeps a constant integer dimension a value expression instead of a column index.
+		if (group_expr->GetExpressionClass() == ExpressionClass::CONSTANT &&
+		    group_expr->Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::INTEGER) {
+			group_expr = make_uniq<CastExpression>(LogicalType::BIGINT, std::move(group_expr));
+		}
+		select->groups.group_expressions.push_back(std::move(group_expr));
 	}
 	if (!select->groups.group_expressions.empty()) {
 		GroupingSet grouping_set;
@@ -635,7 +702,7 @@ unique_ptr<SelectStatement> Compile(const Model &model, const vector<string> &me
 		join->type = JoinType::INNER;
 		join->left = std::move(from);
 		join->right = BindTable(*planned.dataset);
-		join->condition = JoinCondition(*planned.relationship);
+		join->condition = JoinCondition(model, *planned.relationship);
 		from = std::move(join);
 	}
 

@@ -5,8 +5,7 @@
 namespace duckdb {
 namespace ossie {
 
-//! Fills in each relationship's cardinality from the endpoints' declared keys.
-void ComputeCardinality(Model &model);
+//! Helper declarations for relationship graph metadata (CardinalityName is declared in model.hpp).
 
 } // namespace ossie
 } // namespace duckdb

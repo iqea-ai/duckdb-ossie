@@ -27,6 +27,7 @@ Apache Ossie semantic model fixtures
 
     test/fixtures/conformance/ossie-schema.json                     from apache/ossie core-spec/
     test/fixtures/conformance/examples/tpcds_semantic_model.yaml    from apache/ossie examples/
+    test/fixtures/conformance/examples/renamed_fields.yaml          from apache/ossie examples/
     test/fixtures/conformance/orionbelt/tpcds_ossie.yaml            from apache/ossie-converters orionbelt/tests/fixtures/
     test/fixtures/conformance/gooddata/ossie_tpcds.yaml             from apache/ossie-converters gooddata/tests/fixtures/
     test/fixtures/conformance/omni/fixtureA_ossie.yaml              from apache/ossie-converters omni/tests/fixtures/

@@ -25,7 +25,7 @@ total_sales	Decimal	[total revenue, gross sales, sales amount]
 query I
 SELECT count(*) FROM ossie_fields();
 ----
-31
+32
 
 # A computed field is inlined at rewrite time, never emitted as dataset.field.
 query TTT

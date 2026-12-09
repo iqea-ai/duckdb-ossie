@@ -104,8 +104,8 @@ struct Dataset {
 	}
 };
 
-//! Derived from the endpoints' declared keys.
-enum class Cardinality : uint8_t { MANY_TO_ONE, ONE_TO_MANY, ONE_TO_ONE, MANY_TO_MANY };
+//! Declared on the relationship (defaulting to ManyToOne per Ossie 0.3.0.dev0).
+enum class Cardinality : uint8_t { MANY_TO_ONE, ONE_TO_MANY, ONE_TO_ONE };
 
 const char *CardinalityName(Cardinality cardinality);
 
@@ -116,8 +116,8 @@ struct Relationship {
 	vector<string> from_columns;
 	vector<string> to_columns;
 	AIContext ai_context;
-	//! Default to the most conservative value.
-	Cardinality cardinality = Cardinality::MANY_TO_MANY;
+	//! Absent means ManyToOne per Ossie 0.3.0.dev0.
+	Cardinality cardinality = Cardinality::MANY_TO_ONE;
 };
 
 struct Metric {

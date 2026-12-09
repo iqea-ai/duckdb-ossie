@@ -225,10 +225,8 @@ void RegisterDescribe(ExtensionLoader &loader, TableFunction function, const str
 void RegisterDescribeFunctions(ExtensionLoader &loader) {
 	RegisterDescribe(loader,
 	                 TableFunction("ossie_relationships", {}, RelationshipsFunction, RelationshipsBind, DescribeInit),
-	                 "List the loaded model's relationships with the cardinality derived from the endpoints' declared "
-	                 "keys. Ossie does not state cardinality; it is inferred by checking whether a relationship's join "
-	                 "columns match the target's primary_key or a unique_keys entry, and it is what makes a fan-out "
-	                 "join detectable.",
+	                 "List the loaded model's relationships with their declared cardinality (many_to_one when omitted, "
+	                 "one_to_many, or one_to_one), which determines safe join directions and fan-out checks.",
 	                 "SELECT name, from_dataset, to_dataset, cardinality FROM ossie_relationships()");
 	RegisterDescribe(loader, TableFunction("ossie_datasets", {}, DatasetsFunction, DatasetsBind, DescribeInit),
 	                 "List the loaded model's datasets: the source as written in the model, the source after "

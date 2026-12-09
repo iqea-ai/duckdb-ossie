@@ -36,6 +36,7 @@ COPY (SELECT '{
         {"name": "id", "datatype": "Integer", "expression": {"sql": "id"},
          "display_name": "Order ID",
          "extended_metadata": {"default_aggregation": "none", "group_labels": ["Keys"]}},
+        {"name": "amount", "datatype": "Decimal", "expression": {"sql": "amount"}},
         {"name": "order_date", "datatype": "Date", "expression": {"sql": "order_date"},
          "dimension": {},
          "display_name": "Order Date",
@@ -92,7 +93,7 @@ COPY (SELECT '{
 query TTIIII
 CALL ossie_load('{TEST_DIR}/v03_full.json');
 ----
-expr_precedence	0.3.0.dev0	1	11	0	2
+expr_precedence	0.3.0.dev0	1	12	0	2
 
 # Expression precedence: sql > DUCKDB (native concat skips NULL) > ANSI_SQL (skips opaque OSSIE_SQL_2026)
 query ITTT
@@ -275,7 +276,7 @@ CALL ossie_load('{TEST_DIR}/empty_pk.json');
 field 'primary_key' must not be empty
 
 statement ok
-COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","primary_key":["email","EMAIL"]}]}')
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"email","expression":{"sql":"email"}}],"primary_key":["email","EMAIL"]}]}')
 TO '{TEST_DIR}/dup_pk.json' (FORMAT csv, HEADER false, QUOTE '');
 
 statement error
@@ -284,7 +285,7 @@ CALL ossie_load('{TEST_DIR}/dup_pk.json');
 names field "EMAIL" more than once in 'primary_key'
 
 statement ok
-COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","unique_keys":[["a","A"]]}]}')
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"}}],"unique_keys":[["a","A"]]}]}')
 TO '{TEST_DIR}/dup_uk.json' (FORMAT csv, HEADER false, QUOTE '');
 
 statement error

@@ -74,6 +74,22 @@
           }
         },
         {
+          "name": "ss_ticket_number",
+          "expression": {
+            "nonportable_dialects": [
+              {
+                "dialect": "ANSI_SQL",
+                "expression": "ss_ticket_number"
+              }
+            ]
+          },
+          "description": "Ticket number identifying the sales transaction",
+          "datatype": "Integer",
+          "dimension": {
+            "is_time": false
+          }
+        },
+        {
           "name": "ss_customer_sk",
           "expression": {
             "nonportable_dialects": [
@@ -807,14 +823,15 @@
         "ss_store_sk"
       ],
       "to_columns": [
-        "s_city"
+        "s_store_sk"
       ],
       "ai_context": {
         "synonyms": [
           "store location relationship",
           "where sale occurred"
         ]
-      }
+      },
+      "cardinality": "OneToMany"
     }
   ],
   "metrics": [

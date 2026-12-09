@@ -9,6 +9,7 @@
         {"name": "id", "datatype": "Integer", "expression": {"sql": "id"}},
         {"name": "region", "datatype": "String", "expression": {"sql": "region"}},
         {"name": "code", "datatype": "String", "expression": {"sql": "code"}},
+        {"name": "discount", "datatype": "Decimal", "expression": {"sql": "discount"}},
         {"name": "region_or_unknown", "datatype": "String", "expression": {"sql": "NVL(region, 'unknown')"}},
         {"name": "has_discount", "datatype": "String", "expression": {"sql": "IFF(discount IS NULL, 'no', 'yes')"}},
         {"name": "discount_state", "datatype": "String", "expression": {"sql": "NVL2(discount, 'some', 'none')"}},

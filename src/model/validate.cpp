@@ -24,18 +24,9 @@ string Render(const ColumnRefExpression &colref) {
 	return StringUtil::Join(colref.ColumnNames(), ".");
 }
 
-// Deliberately no RequireField() any more. The Ossie schema requires neither that a relationship's
-// columns be declared fields (`fields` is not even a required property of a dataset) nor that a
-// field or metric expression reference only declared fields, and real third-party models rely on
-// both -- see test/fixtures/conformance/. An undeclared name is a physical column; it is qualified
-// to the bound alias and resolved by DuckDB's binder, which names the column and table if it is
-// genuinely wrong.
-//
-// This is a narrower notion of strictness than it looks. Refusing a query the model underdetermines
-// (two grains, an ambiguous path, a fan-out) prevents a wrong number. Refusing a spec-legal model
-// at load prevents nothing and cannot be worked around. Note that keys were already treated this
-// way, because the reference model keys store_sales on a column it never exposes.
-
+// Ossie 0.3.0.dev0 (apache/ossie#486, core-spec/spec.md "Name Resolution") defines strict name resolution:
+// field expressions reference source columns, while primary_key, unique_keys, relationship from_columns /
+// to_columns, and model-scoped metric expressions must all reference declared dataset fields.
 void ValidateKeyFields(const Dataset &dataset, const vector<string> &key, const string &key_label) {
 	if (key.empty()) {
 		throw InvalidInputException("ossie_load: dataset \"%s\" has an empty %s", dataset.name, key_label);
@@ -49,6 +40,10 @@ void ValidateKeyFields(const Dataset &dataset, const vector<string> &key, const 
 		if (!seen.insert(field_name).second) {
 			throw InvalidInputException("ossie_load: dataset \"%s\" names field \"%s\" more than once in %s",
 			                            dataset.name, field_name, key_label);
+		}
+		if (!dataset.FindField(field_name)) {
+			throw InvalidInputException("ossie_load: dataset \"%s\" %s references undeclared field \"%s\"",
+			                            dataset.name, key_label, field_name);
 		}
 	}
 }
@@ -83,25 +78,42 @@ void ValidateMetricExpression(const Model &model, const Metric &metric) {
 			                            "as dataset.field so its grain is unambiguous",
 			                            context, Render(colref));
 		}
-		if (!model.FindDataset(names[0])) {
+		auto dataset = model.FindDataset(names[0]);
+		if (!dataset) {
 			throw InvalidInputException("ossie_load: %s references dataset \"%s\", which the model does not declare",
 			                            context, names[0]);
+		}
+		if (!dataset->FindField(names[1])) {
+			throw InvalidInputException("ossie_load: %s references undeclared field \"%s.%s\"", context, dataset->name,
+			                            names[1]);
 		}
 	});
 }
 
 void ValidateRelationship(const Model &model, const Relationship &relationship) {
 	auto context = StringUtil::Format("relationship \"%s\"", relationship.name);
-	if (!model.FindDataset(relationship.from_dataset)) {
+	auto from = model.FindDataset(relationship.from_dataset);
+	if (!from) {
 		throw InvalidInputException("ossie_load: %s has 'from' dataset \"%s\", which the model does not declare",
 		                            context, relationship.from_dataset);
 	}
-	if (!model.FindDataset(relationship.to_dataset)) {
+	auto to = model.FindDataset(relationship.to_dataset);
+	if (!to) {
 		throw InvalidInputException("ossie_load: %s has 'to' dataset \"%s\", which the model does not declare", context,
 		                            relationship.to_dataset);
 	}
-	// The columns are emitted into the ON clause verbatim, so they need no field declaration; the
-	// endpoints resolving (above) is what matters. Widths are checked in the parser.
+	for (auto &col : relationship.from_columns) {
+		if (!from->FindField(col)) {
+			throw InvalidInputException("ossie_load: %s 'from_columns' references undeclared field \"%s.%s\"", context,
+			                            from->name, col);
+		}
+	}
+	for (auto &col : relationship.to_columns) {
+		if (!to->FindField(col)) {
+			throw InvalidInputException("ossie_load: %s 'to_columns' references undeclared field \"%s.%s\"", context,
+			                            to->name, col);
+		}
+	}
 }
 
 } // namespace
