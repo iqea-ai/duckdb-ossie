@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "date_part",
   "datasets": [
     {
@@ -10,12 +10,7 @@
           "name": "f",
           "datatype": "String",
           "expression": {
-            "dialects": [
-              {
-                "dialect": "OSSIE_SQL_2026",
-                "expression": "DATEADD(fortnight, 1, created)"
-              }
-            ]
+            "sql": "DATEADD(fortnight, 1, created)"
           }
         }
       ]

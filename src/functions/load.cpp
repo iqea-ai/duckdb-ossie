@@ -56,9 +56,13 @@ unique_ptr<FunctionData> LoadBind(ClientContext &context, TableFunctionBindInput
 		if (StringUtil::CIEquals(name, "rebind")) {
 			result->rebind = ParseRebind(entry.second);
 		} else if (StringUtil::CIEquals(name, "validate_sources")) {
-			result->validate_sources = entry.second.GetValue<bool>();
+			if (!entry.second.IsNull()) {
+				result->validate_sources = entry.second.GetValue<bool>();
+			}
 		} else if (StringUtil::CIEquals(name, "allow_filter_functions")) {
-			result->allow_filter_functions = entry.second.GetValue<bool>();
+			if (!entry.second.IsNull()) {
+				result->allow_filter_functions = entry.second.GetValue<bool>();
+			}
 		}
 	}
 

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "format_model",
   "datasets": [
     {
@@ -10,12 +10,7 @@
           "name": "f",
           "datatype": "String",
           "expression": {
-            "dialects": [
-              {
-                "dialect": "OSSIE_SQL_2026",
-                "expression": "TO_DATE(code, 'YYYY-MM-DD')"
-              }
-            ]
+            "sql": "TO_DATE(code, 'YYYY-MM-DD')"
           }
         }
       ]

@@ -92,15 +92,19 @@ statement ok
 CREATE TABLE ansi_customer AS SELECT * FROM ossie_query(['total_sales'], ['customer.customer_full_name']);
 
 # The OSSIE_SQL_2026 model is built here from the reference model rather than kept as a second 900-line
-# file, so the two can never drift: only the dialect label changes.
+# file, so the two can never drift: every nonportable ANSI_SQL entry is rewritten to top-level `sql`.
 statement ok
-COPY (SELECT replace(content, '"dialect": "ANSI_SQL"', '"dialect": "OSSIE_SQL_2026"')
+COPY (SELECT regexp_replace(
+        content,
+        '"nonportable_dialects":\s*\[\s*\{\s*"dialect":\s*"ANSI_SQL",\s*"expression":\s*("(?:[^"\\]|\\.)*")\s*\}\s*\]',
+        '"sql": \1',
+        'g')
       FROM read_text('test/fixtures/tpcds_semantic_model.json'))
 TO '__TEST_DIR__/tpcds_semantic_model_ossie_sql_2026.json' (FORMAT csv, HEADER false, QUOTE '');
 
-# Every expression was relabelled, and none was missed
+# Every expression was rewritten to top-level `sql`, and none was missed
 query II
-SELECT strpos(content, '"ANSI_SQL"'), (length(content) - length(replace(content, '"OSSIE_SQL_2026"', ''))) // 16
+SELECT strpos(content, '"ANSI_SQL"'), (length(content) - length(replace(content, '"sql": ', ''))) // 7
 FROM read_text('__TEST_DIR__/tpcds_semantic_model_ossie_sql_2026.json');
 ----
 0	36

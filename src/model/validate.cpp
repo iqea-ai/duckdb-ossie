@@ -36,13 +36,29 @@ string Render(const ColumnRefExpression &colref) {
 // at load prevents nothing and cannot be worked around. Note that keys were already treated this
 // way, because the reference model keys store_sales on a column it never exposes.
 
-// Key columns are deliberately not checked against declared fields. Keys only ever participate in the
-// cardinality comparison, never in emitted SQL, so an undeclared one is harmless.
-void ValidateKeys(const Dataset &dataset) {
-	for (idx_t i = 0; i < dataset.unique_keys.size(); i++) {
-		if (dataset.unique_keys[i].empty()) {
-			throw InvalidInputException("ossie_load: dataset \"%s\" has an empty entry in 'unique_keys'", dataset.name);
+void ValidateKeyFields(const Dataset &dataset, const vector<string> &key, const string &key_label) {
+	if (key.empty()) {
+		throw InvalidInputException("ossie_load: dataset \"%s\" has an empty %s", dataset.name, key_label);
+	}
+	case_insensitive_set_t seen;
+	for (auto &field_name : key) {
+		if (field_name.empty()) {
+			throw InvalidInputException("ossie_load: dataset \"%s\" has an empty field name in %s", dataset.name,
+			                            key_label);
 		}
+		if (!seen.insert(field_name).second) {
+			throw InvalidInputException("ossie_load: dataset \"%s\" names field \"%s\" more than once in %s",
+			                            dataset.name, field_name, key_label);
+		}
+	}
+}
+
+void ValidateKeys(const Dataset &dataset) {
+	if (!dataset.primary_key.empty()) {
+		ValidateKeyFields(dataset, dataset.primary_key, "'primary_key'");
+	}
+	for (idx_t i = 0; i < dataset.unique_keys.size(); i++) {
+		ValidateKeyFields(dataset, dataset.unique_keys[i], "'unique_keys'");
 	}
 }
 

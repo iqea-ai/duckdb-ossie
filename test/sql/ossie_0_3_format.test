@@ -1,0 +1,359 @@
+# name: test/sql/ossie_0_3_format.test
+# description: Ossie 0.3.0.dev0 expression format, metadata, datatype/is_time defaults, and key validation
+# group: [sql]
+
+require ossie
+
+statement ok
+CREATE TABLE orders(id INT, amount DECIMAL(10,2), order_date DATE, created_at TIMESTAMP, note VARCHAR);
+
+statement ok
+INSERT INTO orders VALUES
+  (1, 100.00, DATE '2024-01-15', TIMESTAMP '2024-01-15 10:30:00', NULL),
+  (2,  50.00, DATE '2024-02-20', TIMESTAMP '2024-02-20 14:00:00', 'ok');
+
+# --- expression selection: sql > DUCKDB > ANSI_SQL, opaque OSSIE_SQL_2026 in nonportable_dialects ----
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "expr_precedence",
+  "ai_context": "Plain string AI context",
+  "nonportable_extensions": [
+    {"vendor_name": "DBT", "data": {"project": "demo", "nested": {"flag": true}}}
+  ],
+  "datasets": [
+    {
+      "name": "orders",
+      "source": "memory.main.orders",
+      "primary_key": ["id"],
+      "ai_context": {
+        "instructions": "Order rows",
+        "synonyms": ["purchases"],
+        "examples": ["Show total sales"]
+      },
+      "fields": [
+        {"name": "id", "datatype": "Integer", "expression": {"sql": "id"},
+         "display_name": "Order ID",
+         "extended_metadata": {"default_aggregation": "none", "group_labels": ["Keys"]}},
+        {"name": "order_date", "datatype": "Date", "expression": {"sql": "order_date"},
+         "dimension": {},
+         "display_name": "Order Date",
+         "extended_metadata": {"default_time_granularity": "auto"}},
+        {"name": "created_at", "datatype": "DateTime", "expression": {"sql": "created_at"},
+         "dimension": {"is_time": false}},
+        {"name": "t_time", "datatype": "Time", "expression": {"sql": "TIME ''10:00:00''"}},
+        {"name": "t_tz", "datatype": "DateTimeTz", "expression": {"sql": "created_at"}},
+        {"name": "year_int", "datatype": "Integer", "expression": {"sql": "YEAR(order_date)"},
+         "dimension": {"is_time": true}},
+        {"name": "opaque_col", "datatype": "Opaque", "expression": {"sql": "note"}},
+        {"name": "hidden_note", "datatype": "String", "expression": {"sql": "note"},
+         "extended_metadata": {"hidden": true}},
+        {"name": "sql_wins", "datatype": "String",
+         "expression": {
+           "sql": "''from_sql''",
+           "nonportable_dialects": [
+             {"dialect": "DUCKDB", "expression": "''from_duckdb''"},
+             {"dialect": "ANSI_SQL", "expression": "''from_ansi''"}
+           ]
+         }},
+        {"name": "duckdb_wins", "datatype": "String",
+         "expression": {
+           "nonportable_dialects": [
+             {"dialect": "ANSI_SQL", "expression": "''from_ansi''"},
+             {"dialect": "DUCKDB", "expression": "concat(note, ''_duck'')"}
+           ]
+         }},
+        {"name": "opaque_ossie_skipped", "datatype": "String",
+         "expression": {
+           "nonportable_dialects": [
+             {"dialect": "OSSIE_SQL_2026", "expression": "''from_opaque''"},
+             {"dialect": "ANSI_SQL", "expression": "''from_ansi''"}
+           ]
+         }}
+      ]
+    }
+  ],
+  "metrics": [
+    {"name": "total_amount", "datatype": "Decimal",
+     "display_name": "Total Amount",
+     "expression": {"sql": "SUM(orders.amount)"},
+     "extended_metadata": {
+       "desired_direction": "higher_is_better",
+       "group_labels": ["Revenue", "Financial"],
+       "hidden": false
+     }},
+    {"name": "hidden_count", "datatype": "Integer",
+     "expression": {"sql": "COUNT(orders.id)"},
+     "extended_metadata": {"hidden": true, "desired_direction": "neutral"}}
+  ]
+}') TO '{TEST_DIR}/v03_full.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query TTIIII
+CALL ossie_load('{TEST_DIR}/v03_full.json');
+----
+expr_precedence	0.3.0.dev0	1	11	0	2
+
+# Expression precedence: sql > DUCKDB (native concat skips NULL) > ANSI_SQL (skips opaque OSSIE_SQL_2026)
+query ITTT
+SELECT "orders.id", "orders.sql_wins", "orders.duckdb_wins", "orders.opaque_ossie_skipped"
+FROM ossie_query(['total_amount'], ['orders.id', 'orders.sql_wins', 'orders.duckdb_wins', 'orders.opaque_ossie_skipped'])
+ORDER BY 1;
+----
+1	from_sql	_duck	from_ansi
+2	from_sql	ok_duck	from_ansi
+
+# Hidden fields and metrics are still queryable by name
+query TI
+SELECT "orders.hidden_note", hidden_count
+FROM ossie_query(['hidden_count'], ['orders.hidden_note'])
+ORDER BY 1 NULLS FIRST;
+----
+NULL	1
+ok	1
+
+# is_time defaults from temporal DataType, with explicit opt-out and non-temporal opt-in
+query TTT
+SELECT name, datatype, is_time FROM ossie_fields()
+WHERE name IN ('id', 'order_date', 'created_at', 't_time', 't_tz', 'year_int', 'opaque_col')
+ORDER BY name;
+----
+created_at	DateTime	false
+id	Integer	false
+opaque_col	Opaque	false
+order_date	Date	true
+t_time	Time	true
+t_tz	DateTimeTz	true
+year_int	Integer	true
+
+# display_name and extended_metadata are surfaced on ossie_fields() and ossie_metrics()
+query TTTTTT
+SELECT name, display_name, hidden, group_labels, default_aggregation, default_time_granularity
+FROM ossie_fields()
+WHERE name IN ('id', 'order_date', 'hidden_note')
+ORDER BY name;
+----
+hidden_note	NULL	true	[]	NULL	NULL
+id	Order ID	false	[Keys]	none	NULL
+order_date	Order Date	false	[]	NULL	auto
+
+query TTTTTT
+SELECT name, dataset, display_name, hidden, group_labels, desired_direction
+FROM ossie_metrics()
+ORDER BY name;
+----
+hidden_count	NULL	NULL	true	[]	neutral
+total_amount	NULL	Total Amount	false	[Revenue, Financial]	higher_is_better
+
+# --- migration & schema refusals ---------------------------------------------------------------------
+
+# version 0.2.0.dev0 refused with migration instructions
+statement ok
+COPY (SELECT '{"version":"0.2.0.dev0","name":"old","datasets":[{"name":"t","source":"s"}]}')
+TO '{TEST_DIR}/old_version.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/old_version.json');
+----
+declares version "0.2.0.dev0", which Ossie 0.3.0.dev0 replaced
+
+# missing version refused
+statement ok
+COPY (SELECT '{"name":"no_ver","datasets":[{"name":"t","source":"s"}]}')
+TO '{TEST_DIR}/no_version.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/no_version.json');
+----
+missing required string field 'version'
+
+# legacy expression.dialects refused with migration instructions
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"dialects":[{"dialect":"ANSI_SQL","expression":"a"}]}}]}]}')
+TO '{TEST_DIR}/legacy_dialects.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/legacy_dialects.json');
+----
+using 'dialects', which Ossie 0.3.0.dev0 replaced with top-level 'sql'
+
+# opaque OSSIE_SQL_2026 alone in nonportable_dialects is refused with migration hint (#868)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"nonportable_dialects":[{"dialect":"OSSIE_SQL_2026","expression":"a"}]}}]}]}')
+TO '{TEST_DIR}/opaque_ossie.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/opaque_ossie.json');
+----
+an OSSIE_SQL_2026 entry in 'nonportable_dialects' is opaque; move the portable expression to top-level 'expression.sql'
+
+# legacy custom_extensions refused with migration hint (#522)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","custom_extensions":[{"vendor_name":"DBT","data":"{}"}],"datasets":[{"name":"t","source":"s"}]}')
+TO '{TEST_DIR}/custom_ext.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/custom_ext.json');
+----
+uses 'custom_extensions', which Ossie 0.3.0.dev0 renamed to 'nonportable_extensions'
+
+# string data in nonportable_extensions refused (#522)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","nonportable_extensions":[{"vendor_name":"DBT","data":"{}"}],"datasets":[{"name":"t","source":"s"}]}')
+TO '{TEST_DIR}/str_ext_data.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/str_ext_data.json');
+----
+requires 'data' to be a structured object, not a JSON-encoded string
+
+# non-finite float in YAML refused (#522)
+statement ok
+COPY (SELECT 'version: "0.3.0.dev0"
+name: m
+nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      bad: .nan
+datasets:
+  - name: t
+    source: s')
+TO '{TEST_DIR}/nan.yaml' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/nan.yaml');
+----
+non-finite float
+
+# unknown DataType refused
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","datatype":"Timestamp","expression":{"sql":"a"}}]}]}')
+TO '{TEST_DIR}/bad_datatype.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/bad_datatype.json');
+----
+unknown datatype "Timestamp"
+
+# extended_metadata property on wrong object kind refused (#287)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"},"extended_metadata":{"desired_direction":"higher_is_better"}}]}]}')
+TO '{TEST_DIR}/field_desired_dir.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/field_desired_dir.json');
+----
+only valid on metrics, not fields
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"}}]}],"metrics":[{"name":"x","expression":{"sql":"SUM(t.a)"},"extended_metadata":{"default_aggregation":"sum"}}]}')
+TO '{TEST_DIR}/metric_def_agg.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/metric_def_agg.json');
+----
+only valid on fields, not metrics
+
+# unknown extended_metadata enum refused
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"},"extended_metadata":{"default_time_granularity":"century"}}]}]}')
+TO '{TEST_DIR}/bad_gran.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/bad_gran.json');
+----
+unknown 'extended_metadata.default_time_granularity' "century"
+
+# key validation (#705): empty keys and case-insensitive duplicates refused
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","primary_key":[]}]}')
+TO '{TEST_DIR}/empty_pk.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/empty_pk.json');
+----
+field 'primary_key' must not be empty
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","primary_key":["email","EMAIL"]}]}')
+TO '{TEST_DIR}/dup_pk.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/dup_pk.json');
+----
+names field "EMAIL" more than once in 'primary_key'
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","unique_keys":[["a","A"]]}]}')
+TO '{TEST_DIR}/dup_uk.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/dup_uk.json');
+----
+names field "A" more than once in 'unique_keys'
+
+# wrong-kind / unknown extended_metadata keys are rejected even when their value is null
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"},"extended_metadata":{"desired_direction":null}}]}]}')
+TO '{TEST_DIR}/null_wrong_kind.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/null_wrong_kind.json');
+----
+only valid on metrics, not fields
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"a","expression":{"sql":"a"},"extended_metadata":{"bogus":null}}]}]}')
+TO '{TEST_DIR}/null_unknown_key.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/null_unknown_key.json');
+----
+unknown key 'bogus' in 'extended_metadata'
+
+# invalid source table shapes (4-part, empty segment, bare dot) are rejected at load
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"a.b.c.d"}]}')
+TO '{TEST_DIR}/src_4part.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/src_4part.json');
+----
+invalid 'source' ('a.b.c.d')
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"a..b"}]}')
+TO '{TEST_DIR}/src_empty_seg.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/src_empty_seg.json');
+----
+invalid 'source' ('a..b')
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"."}]}')
+TO '{TEST_DIR}/src_dot.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/src_dot.json');
+----
+invalid 'source' ('.')
+
+# ossie_compile honors SQL NULL propagation consistently on table rows as well as constants
+statement ok
+CALL ossie_load('test/fixtures/tpcds_semantic_model.json');
+
+query IT
+SELECT row_id, ossie_compile(m, d, f) IS NULL
+FROM (VALUES
+    (1, ['total_sales'], []::VARCHAR[], []::VARCHAR[]),
+    (2, NULL::VARCHAR[], []::VARCHAR[], []::VARCHAR[]),
+    (3, ['total_sales'], NULL::VARCHAR[], []::VARCHAR[]),
+    (4, ['total_sales'], []::VARCHAR[], NULL::VARCHAR[])
+) v(row_id, m, d, f)
+ORDER BY row_id;
+----
+1	false
+2	true
+3	true
+4	true

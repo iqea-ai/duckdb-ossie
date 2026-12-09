@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# yaml-language-server: $schema=../../../../core-spec/ossie-schema.json
+# yaml-language-server: $schema=../../../ossie/core-spec/ossie-schema.json
 #
 # Fixture A -- all-native round-trip (Ossie -> Omni -> Ossie).
 # Star schema; every construct maps to a native Omni slot. Documented
@@ -23,7 +23,7 @@
 # regenerated (`<from>_to_<to>`), and unique_keys that merely restate the
 # primary key are absorbed by it.
 
-version: "0.2.0.dev0"
+version: "0.3.0.dev0"
 
 name: sales
 description: Sales orders with customer attributes
@@ -37,18 +37,18 @@ datasets:
     fields:
       - name: o_orderkey
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: o_orderkey
         description: Order identifier
       - name: o_custkey
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: o_custkey
       - name: o_orderdate
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: o_orderdate
         label: Order Date
@@ -58,7 +58,7 @@ datasets:
           synonyms: [order date, date]
       - name: o_totalprice
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: o_totalprice
   - name: customer
@@ -67,12 +67,12 @@ datasets:
     fields:
       - name: c_custkey
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: c_custkey
       - name: c_name
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: c_name
         description: Customer name
@@ -85,7 +85,7 @@ relationships:
 metrics:
   - name: total_revenue
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: SUM(orders.o_totalprice)
     description: Total order revenue
@@ -93,7 +93,7 @@ metrics:
       synonyms: [revenue, sales]
   - name: order_count
     expression:
-      dialects:
+      nonportable_dialects:
         - dialect: ANSI_SQL
           expression: COUNT(*)
     description: Number of orders

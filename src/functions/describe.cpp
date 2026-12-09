@@ -108,10 +108,32 @@ void DatasetsFunction(ClientContext &context, TableFunctionInput &data_p, DataCh
 
 unique_ptr<FunctionData> FieldsBind(ClientContext &context, TableFunctionBindInput &input,
                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	names = {"dataset", "name", "datatype", "is_time", "is_computed", "expression", "description", "synonyms"};
-	return_types = {
-	    LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN,
-	    LogicalType::BOOLEAN, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
+	names = {"dataset",
+	         "name",
+	         "datatype",
+	         "is_time",
+	         "is_computed",
+	         "expression",
+	         "description",
+	         "synonyms",
+	         "display_name",
+	         "hidden",
+	         "group_labels",
+	         "default_aggregation",
+	         "default_time_granularity"};
+	return_types = {LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::BOOLEAN,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR};
 	return nullptr;
 }
 
@@ -138,6 +160,13 @@ void FieldsFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 		output.data[5].Append(Value(field.expression.sql));
 		output.data[6].Append(Value(field.description));
 		output.data[7].Append(StringList(field.ai_context.synonyms));
+		output.data[8].Append(field.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(field.display_name));
+		output.data[9].Append(Value::BOOLEAN(field.hidden));
+		output.data[10].Append(StringList(field.group_labels));
+		output.data[11].Append(field.default_aggregation.empty() ? Value(LogicalType::VARCHAR)
+		                                                         : Value(field.default_aggregation));
+		output.data[12].Append(field.default_time_granularity.empty() ? Value(LogicalType::VARCHAR)
+		                                                              : Value(field.default_time_granularity));
 		count++;
 	}
 	output.CheckCardinality(count);
@@ -145,9 +174,18 @@ void FieldsFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 
 unique_ptr<FunctionData> MetricsBind(ClientContext &context, TableFunctionBindInput &input,
                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	names = {"name", "datatype", "expression", "description", "synonyms"};
-	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::LIST(LogicalType::VARCHAR)};
+	names = {"name",    "datatype",     "expression", "description",  "synonyms",
+	         "dataset", "display_name", "hidden",     "group_labels", "desired_direction"};
+	return_types = {LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR};
 	return nullptr;
 }
 
@@ -163,6 +201,12 @@ void MetricsFunction(ClientContext &context, TableFunctionInput &data_p, DataChu
 		output.data[2].Append(Value(metric.expression.sql));
 		output.data[3].Append(Value(metric.description));
 		output.data[4].Append(StringList(metric.ai_context.synonyms));
+		output.data[5].Append(Value(LogicalType::VARCHAR));
+		output.data[6].Append(metric.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(metric.display_name));
+		output.data[7].Append(Value::BOOLEAN(metric.hidden));
+		output.data[8].Append(StringList(metric.group_labels));
+		output.data[9].Append(metric.desired_direction.empty() ? Value(LogicalType::VARCHAR)
+		                                                       : Value(metric.desired_direction));
 		count++;
 	}
 	output.CheckCardinality(count);

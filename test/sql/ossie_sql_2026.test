@@ -20,7 +20,7 @@ INSERT INTO orders VALUES
 query TTIIII
 CALL ossie_load('test/fixtures/ossie_sql_2026_model.json');
 ----
-ossie_sql_2026	0.2.0.dev0	1	21	0	3
+ossie_sql_2026	0.3.0.dev0	1	21	0	3
 
 # --- functions DuckDB spells differently or lacks ---------------------------------------------------
 

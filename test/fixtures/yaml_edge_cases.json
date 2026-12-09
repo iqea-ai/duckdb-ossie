@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "yaml_edge_cases",
   "description": "shared via a YAML anchor",
   "ai_context": {
@@ -31,7 +31,7 @@
         {
           "name": "k",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -42,7 +42,7 @@
         {
           "name": "concat",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "a || ' ' || b"
@@ -54,7 +54,7 @@
         {
           "name": "hash_lit",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "CASE WHEN a = '#1' THEN 1 ELSE 0 END"
@@ -66,7 +66,7 @@
         {
           "name": "hash_unquoted",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -78,7 +78,7 @@
         {
           "name": "colons",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "CAST(a AS VARCHAR) || ': ' || b"
@@ -90,7 +90,7 @@
         {
           "name": "blocky",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "CASE WHEN k > 1\n     THEN 'big'\n     ELSE 'small' END"
@@ -102,7 +102,7 @@
         {
           "name": "folded",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k + 1"
@@ -114,7 +114,7 @@
         {
           "name": "unicode",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "'héllo → wörld'"
@@ -126,7 +126,7 @@
         {
           "name": "numeric_desc",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -138,7 +138,7 @@
         {
           "name": "empty_syn",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -157,7 +157,7 @@
     {
       "name": "m",
       "expression": {
-        "dialects": [
+        "nonportable_dialects": [
           {
             "dialect": "ANSI_SQL",
             "expression": "COUNT(t.k)"

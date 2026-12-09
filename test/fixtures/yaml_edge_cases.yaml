@@ -1,6 +1,6 @@
 # Hostile-but-legal YAML. Every value here must survive the YAML -> JSON -> parser path exactly,
 # and test/sql/ossie_yaml.test asserts it reads identically to yaml_edge_cases.json.
-version: "0.2.0.dev0"
+version: "0.3.0.dev0"
 name: yaml_edge_cases
 description: &shared "shared via a YAML anchor"
 ai_context:
@@ -20,19 +20,19 @@ datasets:
         - "null"
     fields:
       - name: k
-        expression: {dialects: [{dialect: ANSI_SQL, expression: k}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: k}]}
 
       - name: concat
         description: pipes and single quotes
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: "a || ' ' || b"
 
       - name: hash_lit
         description: "a # inside quotes must not become a comment"
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: "CASE WHEN a = '#1' THEN 1 ELSE 0 END"
 
@@ -41,19 +41,19 @@ datasets:
                                     #    so the stored description is "truncated here". This is
                                     #    correct YAML and a real trap for model authors, so it is
                                     #    asserted rather than avoided. Quote the value to keep it.
-        expression: {dialects: [{dialect: ANSI_SQL, expression: k}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: k}]}
 
       - name: colons
         description: "key: value"
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: "CAST(a AS VARCHAR) || ': ' || b"
 
       - name: blocky
         description: literal block scalar keeps newlines
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: |-
                 CASE WHEN k > 1
@@ -63,7 +63,7 @@ datasets:
       - name: folded
         description: folded block scalar becomes one line
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: >-
                 k
@@ -72,20 +72,20 @@ datasets:
       - name: unicode
         description: "héllo → wörld"
         expression:
-          dialects:
+          nonportable_dialects:
             - dialect: ANSI_SQL
               expression: "'héllo → wörld'"
 
       - name: numeric_desc
         description: 1.5                          # UNQUOTED: YAML types this as a float.
-        expression: {dialects: [{dialect: ANSI_SQL, expression: k}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: k}]}
 
       - name: empty_syn
         ai_context:
           synonyms: []
-        expression: {dialects: [{dialect: ANSI_SQL, expression: k}]}
+        expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: k}]}
 relationships: []
 metrics:
   - name: m
     description: counts rows
-    expression: {dialects: [{dialect: ANSI_SQL, expression: COUNT(t.k)}]}
+    expression: {nonportable_dialects: [{dialect: ANSI_SQL, expression: COUNT(t.k)}]}

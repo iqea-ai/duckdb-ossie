@@ -11,6 +11,7 @@ namespace ossie {
 struct AIContext {
 	vector<string> synonyms;
 	string instructions;
+	vector<string> examples;
 };
 
 struct ModelExpression {
@@ -60,10 +61,16 @@ struct Field {
 	//! Ossie logical type (String/Integer/Decimal/...). May be empty. Independent of physical representation.
 	string datatype;
 	string label;
+	string display_name;
 	string description;
-	//! `dimension.is_time`
+	//! `dimension.is_time` (defaults to true for temporal datatypes unless explicitly false)
 	bool is_time = false;
 	AIContext ai_context;
+	//! `extended_metadata` properties (never change query results)
+	bool hidden = false;
+	vector<string> group_labels;
+	string default_aggregation;
+	string default_time_granularity;
 	//! False only if the expression is exactly a reference to this field's own name
 	bool is_computed;
 };
@@ -118,12 +125,17 @@ struct Metric {
 	ModelExpression expression;
 	//! Optional logical datatype
 	string datatype;
+	string display_name;
 	string description;
 	AIContext ai_context;
+	//! `extended_metadata` properties (never change query results)
+	bool hidden = false;
+	vector<string> group_labels;
+	string desired_direction;
 };
 
 struct Model {
-	//! Top-level `version:` of the Ossie document, e.g. "0.2.0.dev0".
+	//! Top-level `version:` of the Ossie document, e.g. "0.3.0.dev0".
 	string spec_version;
 	string name;
 	string description;
