@@ -30,19 +30,18 @@ docs:
     INSERT INTO customers VALUES (1,'US'),(2,'DE');
 
     COPY (SELECT '{
-      "version": "0.2.0.dev0",
+      "version": "0.3.0.dev0",
       "name": "sales",
       "datasets": [
         {"name": "orders", "source": "memory.main.orders", "fields": [
-          {"name": "customer_id", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]}},
-          {"name": "amount",      "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "amount"}]}}]},
+          {"name": "customer_id", "expression": {"sql": "customer_id"}},
+          {"name": "amount",      "expression": {"sql": "amount"}}]},
         {"name": "customers", "source": "memory.main.customers", "primary_key": ["customer_id"], "fields": [
-          {"name": "customer_id", "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "customer_id"}]}},
-          {"name": "country",     "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": "country"}]}}]}],
+          {"name": "customer_id", "expression": {"sql": "customer_id"}},
+          {"name": "country",     "expression": {"sql": "country"}}]}],
       "relationships": [{"name": "orders_to_customers", "from": "orders", "to": "customers",
                          "from_columns": ["customer_id"], "to_columns": ["customer_id"]}],
-      "metrics": [{"name": "revenue", "expression": {"dialects": [
-                   {"dialect": "ANSI_SQL", "expression": "SUM(orders.amount)"}]}}]}'
+      "metrics": [{"name": "revenue", "expression": {"sql": "SUM(orders.amount)"}}]}'
     ) TO 'sales_model.json' (FORMAT csv, HEADER false, QUOTE '');
 
     CALL ossie_load('sales_model.json');
@@ -77,7 +76,8 @@ docs:
     - `ossie_query(metrics, dimensions, filters)` -- compile the request and execute it
     - `ossie_compile(metrics, dimensions, filters)` -- the same SQL as text, without running it
     - `ossie_datasets()`, `ossie_fields()`, `ossie_metrics()`, `ossie_relationships()` -- the
-      model's vocabulary, including `ai_context` synonyms and cardinality derived from declared keys
+      model's vocabulary, including `ai_context` synonyms, `display_name`, `extended_metadata`,
+      dataset-scoped metrics, and declared relationship cardinality
 
     **Refusals are a feature**
 
@@ -92,21 +92,20 @@ docs:
     **Conformance**
 
     Models are validated against the format's own `core-spec/ossie-schema.json`. The test suite
-    includes six models vendored verbatim from apache/ossie: five published by other Ossie
-    implementers -- Databricks, GoodData, NVIDIA, Omni and OrionBelt -- and the spec's own TPC-DS
-    example. Five load and answer queries; the Databricks model carries only DATABRICKS
-    expressions, which this extension does not execute.
-    Generated SQL is diffed against hand-written TPC-DS equivalents with symmetric EXCEPT over
-    dsdgen(sf = 0.01) data, so correctness is measured against the numbers rather than against our
-    own output. That covers total_sales and books_sales against hand-written SQL, and total_sales,
-    total_profit and a computed customer field against the same model written in OSSIE_SQL_2026.
-    The remaining metrics are exercised by golden-SQL, grain or vocabulary tests, none of which can
-    catch a wrong number.
+    includes seven models vendored verbatim from apache/ossie and apache/ossie-converters: the
+    spec's own TPC-DS and `renamed_fields` examples plus five converter models -- Databricks,
+    GoodData, NVIDIA, Omni and OrionBelt. Three load and answer queries; the four refusals catch
+    genuine 0.3.0.dev0 issues (Databricks carries only DATABRICKS expressions, and OrionBelt,
+    GoodData and NVIDIA reference undeclared fields in violation of apache/ossie#486).
+    Generated SQL is diffed against hand-written equivalents with symmetric EXCEPT over
+    dsdgen(sf = 0.01) and dedicated test tables, so correctness is measured against the numbers
+    rather than against our own output.
 
-    Models use the flat document shape of Ossie 0.2.0.dev0, with expressions in OSSIE_SQL_2026 (the
-    spec's own expression language) or ANSI_SQL. Current limits are documented rather than hidden:
-    table-backed sources only, all joins emitted as INNER, and metrics that span more than one grain
-    or use a window function refused rather than answered wrongly. See docs/limitations.md.
+    Models use Ossie 0.3.0.dev0, with portable OSSIE_SQL_2026 expressions in top-level
+    `expression.sql` (or `DUCKDB` / `ANSI_SQL` fallbacks in `expression.nonportable_dialects`).
+    Current limits are documented rather than hidden: table-backed sources only, all joins emitted
+    as INNER, and metrics that span more than one grain or use a window function refused rather
+    than answered wrongly. See docs/limitations.md.
 
     **Serving a model to an AI agent**
 

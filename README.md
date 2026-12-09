@@ -26,19 +26,22 @@ grain, and emits SQL that DuckDB runs.
 Claims about a file format should be checkable, so:
 
 - Models are validated against the format's own [`core-spec/ossie-schema.json`](https://github.com/apache/ossie/blob/main/core-spec/ossie-schema.json)
-- The suite includes six models from `apache/ossie`, vendored verbatim: five published by *other*
-  Ossie implementers — Databricks, GoodData, NVIDIA, Omni and OrionBelt — and the spec's own TPC-DS
-  example. Five load and answer queries. The Databricks model carries only `DATABRICKS`
-  expressions, which this extension does not execute
-- Generated SQL is diffed against hand-written TPC-DS equivalents with symmetric `EXCEPT` over
-  `dsdgen(sf = 0.01)` data, so correctness is measured against the numbers rather than against our
-  own output. This currently covers `total_sales` and `books_sales`. The remaining metrics are
-  exercised by the golden-SQL, grain or vocabulary tests, none of which can catch a wrong *number*
+- The suite includes seven models vendored verbatim from `apache/ossie` and `apache/ossie-converters`:
+  the spec's own TPC-DS and `renamed_fields` examples plus five converter models — Databricks, GoodData,
+  NVIDIA, Omni, and OrionBelt. Three load and answer queries; the four refusals catch genuine `0.3.0.dev0`
+  issues (Databricks carries only `DATABRICKS` expressions, and OrionBelt, GoodData, and NVIDIA reference
+  undeclared fields in violation of `apache/ossie#486`)
+- Generated SQL is diffed against hand-written equivalents with symmetric `EXCEPT` over `dsdgen(sf = 0.01)`
+  and dedicated test tables, so correctness is measured against the numbers rather than against our own
+  output. This covers `total_sales`, `books_sales`, dataset-scoped `store_sales.total_quantity`, renamed
+  join keys (`renamed_fields.yaml`), `source.column` and `AGG(dataset.metric)`, `OneToMany`/`OneToOne`
+  joins, and the `OSSIE_SQL_2026` aggregate vocabulary
 
-Models use the flat document shape of Ossie 0.2.0.dev0, one model per file, with expressions in
-`OSSIE_SQL_2026` (the spec's own expression language) or `ANSI_SQL`. What is not yet supported is
-listed in [docs/limitations.md](docs/limitations.md): table-backed sources only, and metrics that
-span more than one grain or use a window function are refused rather than answered wrongly.
+Models use **Ossie 0.3.0.dev0**, one model per file, with portable `OSSIE_SQL_2026` expressions in
+top-level `expression.sql` (or `DUCKDB` / `ANSI_SQL` fallbacks in `expression.nonportable_dialects`).
+What is not yet supported is listed in [docs/limitations.md](docs/limitations.md): table-backed sources
+only (no query sources or Layer 2 measure relations), and metrics that span more than one grain or use a
+window function are refused rather than answered wrongly.
 
 ```sql
 CALL ossie_load('model.json', rebind => MAP{'tpcds.public': 'tpcds.main'});
@@ -78,9 +81,9 @@ records every such refusal and why it exists.
 |---|---|
 | `ossie_load(path, ...)` | Parse and validate a model. Named args: `rebind`, `validate_sources`, `allow_filter_functions` |
 | `ossie_datasets()` | Datasets, their sources, keys, and whether each source resolves |
-| `ossie_fields()` | Fields with datatype, `is_time`, `is_computed`, expression, synonyms |
-| `ossie_metrics()` | Metrics with datatype, expression, synonyms |
-| `ossie_relationships()` | Relationships with derived cardinality |
+| `ossie_fields()` | Fields with datatype, `is_time`, `is_computed`, expression, synonyms, `display_name`, and `extended_metadata` |
+| `ossie_metrics()` | Model- and dataset-scoped metrics with datatype, expression, synonyms, `dataset`, `display_name`, and `extended_metadata` |
+| `ossie_relationships()` | Relationships with declared cardinality (`many_to_one` default, `one_to_many`, `one_to_one`) |
 | `ossie_query(metrics, dimensions, filters)` | Compile the request and execute it |
 | `ossie_compile(metrics, dimensions, filters)` | Return the SQL without running it |
 

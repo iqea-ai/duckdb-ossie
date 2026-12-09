@@ -11,7 +11,44 @@ pins). The DuckDB version each release targets is noted separately.
 
 ## [Unreleased]
 
+### Added
+- **Dataset-scoped metrics (`datasets[].metrics`), `source.<column>`, and `AGG(dataset.metric)`**
+  (`apache/ossie#591`, `#633`, `#703`, `#726`, `#774`; fixes `#18`): dataset-scoped metrics resolve
+  unqualified own fields and `source.<column>` (with `source` field shadowing), carry an implicit dataset
+  grain so `COUNT(*)` works standalone, appear as `dataset.metric` in `ossie_metrics()`, and work in
+  `ossie_query`, `ossie_compile`, and `HAVING` filters. `AGG(source.measure)` is rejected on non-measure
+  DuckDB table/view sources per Rule 9, and reserved `METRIC()` calls are rejected in `OSSIE_SQL_2026`.
+- **`DUCKDB` non-portable dialect fallback**, **`display_name` & `extended_metadata`** (`apache/ossie#287`),
+  plain-string `ai_context`, and `dimension.is_time` defaulting from temporal `DataType` values.
+  `ossie_fields()` and `ossie_metrics()` expose the new metadata columns, and `examples/server.sql`
+  filters `WHERE NOT hidden` for MCP discovery.
+- **`OSSIE_SQL_2026` 0.3.0.dev0 semantics** (`apache/ossie#587`, `#687`, `#816`, `#848`): ISO 8601
+  `DAYOFWEEK` lowered to `isodow`, `DATEDIFF(week, ...)` aligned on Monday boundaries, explicit window
+  `ORDER BY` `NULLS LAST`/`NULLS FIRST`, `APPROX_PERCENTILE` lowered to `approx_quantile`, `TRUNCATE`,
+  `REGEXP_COUNT`, `CURRENT_TIMESTAMP()`, `CURRENT_TIME()`, single-argument `CONCAT` → `VARCHAR`,
+  load-time refusal of subqueries in `OSSIE_SQL_2026`, and full recognition of statistical/percentile/
+  approximate aggregates.
+
+### Fixed
+- **Join-path ambiguity and grain/filter hardening**: exact bridge-check ambiguity detection in join
+  planning (catches intermediate diamonds without falsely rejecting unused cycles), cross-grain raw
+  aggregates and window metrics refused in `HAVING` filters, schema-qualified aggregates checked under
+  `allow_filter_functions => false`, safe `NULL` handling in `ossie_load` / `ossie_query` /
+  `ossie_compile`, bare integer constant dimensions protected from DuckDB `GROUP BY` ordinal
+  interpretation, and proper identifier quoting for SQL-keyword or space-containing names.
+
 ### Changed
+- **Breaking: Apache Ossie `0.3.0.dev0` cutover** (`apache/ossie@c00b42c`, `apache/ossie-converters@b5b08ac`;
+  `#20`, supersedes `#19`):
+  - Requires `version: "0.3.0.dev0"`, top-level `expression.sql` / `expression.nonportable_dialects`
+    (treating `OSSIE_SQL_2026` inside `nonportable_dialects` as opaque per `#868`), and
+    `nonportable_extensions` with object `data` (`#522`), refusing legacy `0.2.0.dev0`, `dialects`, and
+    `custom_extensions` with migration errors.
+  - Enforces strict Name Resolution (`apache/ossie#486`): field expressions read source columns directly
+    (removing intra-dataset field-to-field expansion), keys/relationships/model-scoped metrics must name
+    declared dataset fields, and join `ON` clauses inline field expressions.
+  - Enforces non-empty, case-insensitively unique key fields (`apache/ossie#705`) and uses declared
+    relationship `cardinality` (`ManyToOne` default, `OneToMany`, `OneToOne`; `apache/ossie#794`).
 - CI's `mcp-round-trip` job runs again and `CI gate` requires it. The community registry now serves
   duckdb_mcp for DuckDB v2.0.0 (teaguesterling/duckdb_mcp#103, closed 2026-10-28).
 
