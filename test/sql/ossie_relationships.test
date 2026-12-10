@@ -28,11 +28,11 @@ SELECT name, to_columns FROM ossie_relationships() WHERE name = 'store_sales_to_
 ----
 store_sales_to_store	[s_store_sk]
 
-# A relationship declaring OneToMany is reported as one_to_many (fan-out when traversed from -> to).
+# Joining a non-key column is a fan-out edge on both sides.
 statement ok
 CALL ossie_load('test/fixtures/many_to_many_model.json');
 
 query TT
 SELECT name, cardinality FROM ossie_relationships() WHERE name = 'store_sales_to_store';
 ----
-store_sales_to_store	one_to_many
+store_sales_to_store	many_to_many

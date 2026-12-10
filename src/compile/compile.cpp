@@ -85,6 +85,22 @@ bool IsAggCall(const ParsedExpression &expr) {
 	return StringUtil::CIEquals(func.FunctionName().GetIdentifierName(), "agg");
 }
 
+//! Extracts the `dataset.metric` target from an `AGG(...)` call if its argument is a single
+//! positional 2-part column reference. Returns false otherwise so callers never cast unchecked.
+bool TryExtractAggTarget(const ParsedExpression &expr, vector<string> &names) {
+	if (!IsAggCall(expr)) {
+		return false;
+	}
+	auto &func = expr.Cast<FunctionExpression>();
+	auto &args = func.GetArguments();
+	if (args.size() != 1 || args[0].HasName() ||
+	    args[0].GetExpression().GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return false;
+	}
+	names = ColumnNames(args[0].GetExpression().Cast<ColumnRefExpression>());
+	return names.size() == 2;
+}
+
 //! Expands a dataset-scoped metric expression against its declaring dataset:
 //! - unqualified field name -> the field's expression qualified to `dataset`
 //! - `source.column` -> direct physical column `<dataset>.<column>` without field expansion
@@ -116,15 +132,15 @@ void ExpandDatasetMetricExpr(const Dataset &dataset, unique_ptr<ParsedExpression
 //! - `dataset.field` -> the field's expression qualified to `dataset`
 void InlineModelMetricExpr(const Model &model, unique_ptr<ParsedExpression> &expr) {
 	if (IsAggCall(*expr)) {
-		auto &func = expr->Cast<FunctionExpression>();
-		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
-		auto names = ColumnNames(arg_ref);
-		auto dataset = model.FindDataset(names[0]);
-		auto dataset_metric = dataset ? dataset->FindMetric(names[1]) : nullptr;
-		if (dataset && dataset_metric) {
-			auto replacement = dataset_metric->expression.tree->Copy();
-			ExpandDatasetMetricExpr(*dataset, replacement);
-			expr = std::move(replacement);
+		vector<string> names;
+		if (TryExtractAggTarget(*expr, names)) {
+			auto dataset = model.FindDataset(names[0]);
+			auto dataset_metric = dataset ? dataset->FindMetric(names[1]) : nullptr;
+			if (dataset && dataset_metric) {
+				auto replacement = dataset_metric->expression.tree->Copy();
+				ExpandDatasetMetricExpr(*dataset, replacement);
+				expr = std::move(replacement);
+			}
 		}
 		return;
 	}
@@ -153,10 +169,8 @@ void InlineModelMetricExpr(const Model &model, unique_ptr<ParsedExpression> &exp
 
 void CollectDatasets(const ParsedExpression &expr, case_insensitive_set_t &datasets) {
 	if (IsAggCall(expr)) {
-		auto &func = expr.Cast<FunctionExpression>();
-		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
-		auto names = ColumnNames(arg_ref);
-		if (names.size() == 2) {
+		vector<string> names;
+		if (TryExtractAggTarget(expr, names)) {
 			datasets.insert(names[0]);
 		}
 		return;
@@ -361,6 +375,8 @@ bool FansOut(const Relationship &relationship, bool moving_to_target) {
 		return !moving_to_target;
 	case Cardinality::ONE_TO_MANY:
 		return moving_to_target;
+	case Cardinality::MANY_TO_MANY:
+		return true;
 	}
 	return true;
 }
@@ -504,10 +520,8 @@ void CheckNoWindowMetric(const ParsedExpression &expr, const string &metric_name
 void CollectGrains(const Model &model, const ParsedExpression &expr, const string &metric_name,
                    case_insensitive_set_t &grains, bool &has_grainless, const string &default_grain = string()) {
 	if (IsAggCall(expr)) {
-		auto &func = expr.Cast<FunctionExpression>();
-		auto &arg_ref = func.GetArguments()[0].GetExpression().Cast<ColumnRefExpression>();
-		auto names = ColumnNames(arg_ref);
-		if (names.size() == 2) {
+		vector<string> names;
+		if (TryExtractAggTarget(expr, names)) {
 			auto dataset = model.FindDataset(names[0]);
 			auto dataset_metric = dataset ? dataset->FindMetric(names[1]) : nullptr;
 			if (dataset && dataset_metric) {

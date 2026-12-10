@@ -37,13 +37,21 @@ filter, naming the metric and the function. The model still loads. Upstream's ow
 
 **Fan-out joins.** If reaching a dataset repeats rows of the grain — a many-to-many relationship,
 or traversing a many-to-one edge backwards — every aggregate in the query would be inflated. Such
-a join is refused whether it was pulled in by a metric, a dimension, or a filter.
+a join is refused whether it was pulled in by a metric, a dimension, or a filter. Relationship
+cardinality is verified against each dataset's declared `primary_key` / `unique_keys`: because
+`cardinality` in Ossie `0.3.0.dev0` is informational, a relationship without a backing declared key
+on the unique side (or whose declared keys disagree with its declared `cardinality`) is treated as
+`many_to_many` and refused when traversed rather than risking an inflated total.
 
 ## Joins
 
 **Ambiguous paths.** When two distinct routes connect the grain to a required dataset, they can
 produce different numbers, so the request is refused with the endpoints named rather than resolved
 to whichever route was found first.
+
+**Self-relationships are ignored during join planning.** Because each dataset is aliased once per
+query, a relationship whose `from` and `to` name the same dataset cannot be traversed as a join and
+is skipped when searching for join paths.
 
 **Join type is not declared.** Ossie describes a relationship's endpoints and columns but not
 whether it is inner or outer. All joins are emitted as `INNER`, which means a fact row whose

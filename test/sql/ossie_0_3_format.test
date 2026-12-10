@@ -156,7 +156,7 @@ TO '{TEST_DIR}/old_version.json' (FORMAT csv, HEADER false, QUOTE '');
 statement error
 CALL ossie_load('{TEST_DIR}/old_version.json');
 ----
-declares version "0.2.0.dev0", which Ossie 0.3.0.dev0 replaced
+field expressions now reference physical source columns directly
 
 # missing version refused
 statement ok

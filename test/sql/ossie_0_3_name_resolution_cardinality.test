@@ -65,9 +65,8 @@ SELECT count(*) FROM ossie_query(['total_revenue'], ['customers.segment']);
 ----
 2
 
-# --- differential test: explicit OneToMany, OneToOne, and omitted default ManyToOne (#794) -----------
-# Notice no primary_key or unique_keys are declared on any dataset: declared cardinality alone governs
-# safe join direction and fan-out refusal.
+# --- differential test: explicit OneToMany, OneToOne, and key-verified cardinality (#794) ------------
+# Declared cardinality is verified against each dataset's declared primary_key / unique_keys.
 
 statement ok
 CREATE TABLE parents(p_id INT, p_name VARCHAR);
@@ -95,6 +94,7 @@ COPY (SELECT '{
     {
       "name": "parents",
       "source": "memory.main.parents",
+      "primary_key": ["id"],
       "fields": [
         {"name": "id", "expression": {"sql": "p_id"}},
         {"name": "name", "expression": {"sql": "p_name"}}
@@ -103,6 +103,7 @@ COPY (SELECT '{
     {
       "name": "children",
       "source": "memory.main.children",
+      "primary_key": ["id"],
       "fields": [
         {"name": "id", "expression": {"sql": "c_id"}},
         {"name": "parent_id", "expression": {"sql": "parent_id"}},
@@ -112,6 +113,7 @@ COPY (SELECT '{
     {
       "name": "profiles",
       "source": "memory.main.profiles",
+      "primary_key": ["p_id"],
       "fields": [
         {"name": "p_id", "expression": {"sql": "p_id"}},
         {"name": "tier", "expression": {"sql": "tier"}}
@@ -267,11 +269,11 @@ COPY (SELECT '{
       {"name": "s_date", "expression": {"sql": "s_date"}},
       {"name": "amt", "expression": {"sql": "amt"}}
     ]},
-    {"name": "date_dim", "source": "d", "fields": [
+    {"name": "date_dim", "source": "d", "primary_key": ["d_id"], "fields": [
       {"name": "d_id", "expression": {"sql": "d_id"}},
       {"name": "f_id", "expression": {"sql": "f_id"}}
     ]},
-    {"name": "fiscal", "source": "f", "fields": [
+    {"name": "fiscal", "source": "f", "primary_key": ["f_id"], "fields": [
       {"name": "f_id", "expression": {"sql": "f_id"}},
       {"name": "fy", "expression": {"sql": "fy"}}
     ]}
@@ -303,13 +305,13 @@ COPY (SELECT '{
       {"name": "st_id", "expression": {"sql": "st_id"}},
       {"name": "amt", "expression": {"sql": "amt"}}
     ]},
-    {"name": "store", "source": "s", "fields": [
+    {"name": "store", "source": "s", "primary_key": ["st_id"], "fields": [
       {"name": "st_id", "expression": {"sql": "st_id"}},
       {"name": "name", "expression": {"sql": "name"}},
       {"name": "r1_id", "expression": {"sql": "r1_id"}},
       {"name": "r2_id", "expression": {"sql": "r2_id"}}
     ]},
-    {"name": "region", "source": "r", "fields": [
+    {"name": "region", "source": "r", "primary_key": ["r_id"], "fields": [
       {"name": "r_id", "expression": {"sql": "r_id"}}
     ]}
   ],
@@ -359,3 +361,205 @@ SELECT * FROM ossie_query(['tot'], ['order.group', 'order.const_five']) ORDER BY
 ----
 A	5	10
 B	5	20
+
+# --- Key-based cardinality guards: missing cardinality on non-key & declared/key disagreements -------
+
+# Joining onto a non-key column with no cardinality must be refused rather than returning an inflated total.
+statement ok
+CREATE TABLE orders2(order_id INT, cust_id INT, amount INT);
+
+statement ok
+INSERT INTO orders2 VALUES (1, 1, 100), (2, 2, 50);
+
+statement ok
+CREATE TABLE customers2(cust_id INT, country VARCHAR);
+
+statement ok
+INSERT INTO customers2 VALUES (1, 'US'), (1, 'US'), (2, 'DE');
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "non_key_join",
+  "datasets": [
+    {
+      "name": "orders",
+      "source": "memory.main.orders2",
+      "primary_key": ["order_id"],
+      "fields": [
+        {"name": "order_id", "expression": {"sql": "order_id"}},
+        {"name": "cust_id", "expression": {"sql": "cust_id"}},
+        {"name": "amount", "expression": {"sql": "amount"}}
+      ]
+    },
+    {
+      "name": "customers",
+      "source": "memory.main.customers2",
+      "fields": [
+        {"name": "cust_id", "expression": {"sql": "cust_id"}},
+        {"name": "country", "expression": {"sql": "country"}}
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "name": "o2c",
+      "from": "orders",
+      "to": "customers",
+      "from_columns": ["cust_id"],
+      "to_columns": ["cust_id"]
+    }
+  ],
+  "metrics": [
+    {"name": "total_amount", "expression": {"sql": "SUM(orders.amount)"}}
+  ]
+}') TO '{TEST_DIR}/non_key_join.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/non_key_join.json', validate_sources => true);
+
+query TT
+SELECT name, cardinality FROM ossie_relationships();
+----
+o2c	many_to_many
+
+statement error
+SELECT * FROM ossie_query(['total_amount'], ['customers.country']);
+----
+Relationship "o2c" is many_to_many
+
+# Declared cardinality that disagrees with declared keys (or lacks backing keys) is also refused on join.
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "card_mismatch",
+  "datasets": [
+    {
+      "name": "a",
+      "source": "sa",
+      "primary_key": ["pk"],
+      "fields": [
+        {"name": "pk", "expression": {"sql": "pk"}},
+        {"name": "fk", "expression": {"sql": "fk"}},
+        {"name": "amt", "expression": {"sql": "amt"}}
+      ]
+    },
+    {
+      "name": "b1",
+      "source": "sb1",
+      "fields": [
+        {"name": "k", "expression": {"sql": "k"}},
+        {"name": "lbl", "expression": {"sql": "lbl"}}
+      ]
+    },
+    {
+      "name": "b2",
+      "source": "sb2",
+      "fields": [
+        {"name": "k", "expression": {"sql": "k"}},
+        {"name": "lbl", "expression": {"sql": "lbl"}}
+      ]
+    },
+    {
+      "name": "c",
+      "source": "sc",
+      "primary_key": ["k"],
+      "fields": [
+        {"name": "k", "expression": {"sql": "k"}},
+        {"name": "lbl", "expression": {"sql": "lbl"}}
+      ]
+    },
+    {
+      "name": "d",
+      "source": "sd",
+      "unique_keys": [["k"]],
+      "fields": [
+        {"name": "k", "expression": {"sql": "k"}},
+        {"name": "lbl", "expression": {"sql": "lbl"}}
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "name": "a_to_b1_m2o_unkeyed",
+      "from": "a",
+      "to": "b1",
+      "from_columns": ["fk"],
+      "to_columns": ["k"],
+      "cardinality": "ManyToOne"
+    },
+    {
+      "name": "a_to_b2_o2o_unkeyed_to",
+      "from": "a",
+      "to": "b2",
+      "from_columns": ["pk"],
+      "to_columns": ["k"],
+      "cardinality": "OneToOne"
+    },
+    {
+      "name": "a_to_c_o2m_contradiction",
+      "from": "a",
+      "to": "c",
+      "from_columns": ["fk"],
+      "to_columns": ["k"],
+      "cardinality": "OneToMany"
+    },
+    {
+      "name": "a_to_d_m2o_stricter_than_o2o",
+      "from": "a",
+      "to": "d",
+      "from_columns": ["pk"],
+      "to_columns": ["k"],
+      "cardinality": "ManyToOne"
+    }
+  ],
+  "metrics": [
+    {"name": "a_amt", "expression": {"sql": "SUM(a.amt)"}},
+    {"name": "c_cnt", "expression": {"sql": "COUNT(c.k)"}},
+    {"name": "d_cnt", "expression": {"sql": "COUNT(d.k)"}}
+  ]
+}') TO '{TEST_DIR}/card_mismatch.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/card_mismatch.json');
+
+query TT
+SELECT name, cardinality FROM ossie_relationships() ORDER BY name;
+----
+a_to_b1_m2o_unkeyed	many_to_many
+a_to_b2_o2o_unkeyed_to	many_to_many
+a_to_c_o2m_contradiction	many_to_many
+a_to_d_m2o_stricter_than_o2o	many_to_one
+
+# Declared ManyToOne and OneToOne without backing keys on the target side are refused
+statement error
+SELECT ossie_compile(['a_amt'], ['b1.lbl'], []);
+----
+Relationship "a_to_b1_m2o_unkeyed" is many_to_many
+
+statement error
+SELECT ossie_compile(['a_amt'], ['b2.lbl'], []);
+----
+Relationship "a_to_b2_o2o_unkeyed_to" is many_to_many
+
+# Declared OneToMany contradicted by keys (a.fk is not unique, c.k is primary_key) is refused in both directions
+statement error
+SELECT ossie_compile(['a_amt'], ['c.lbl'], []);
+----
+Relationship "a_to_c_o2m_contradiction" is many_to_many
+
+statement error
+SELECT ossie_compile(['c_cnt'], ['a.pk'], []);
+----
+Relationship "a_to_c_o2m_contradiction" is many_to_many
+
+# Declared ManyToOne backed by unique_keys on d.k allows a -> d, and refuses d -> a as declared
+query I
+SELECT ossie_compile(['a_amt'], ['d.lbl'], []) LIKE '%INNER JOIN sd AS d%';
+----
+true
+
+statement error
+SELECT ossie_compile(['d_cnt'], ['a.pk'], []);
+----
+Relationship "a_to_d_m2o_stricter_than_o2o" is many_to_one

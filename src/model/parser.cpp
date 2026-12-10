@@ -1,8 +1,8 @@
 #include "ossie/parser.hpp"
 
 #include "ossie/dialect.hpp"
+#include "ossie/graph.hpp"
 #include "ossie/names.hpp"
-
 #include "ossie/validate.hpp"
 #include "ossie/yaml.hpp"
 
@@ -658,11 +658,13 @@ Dataset ParseDataset(yyjson_val *dataset_obj, const RebindMap &rebind) {
 	return result;
 }
 
-Cardinality ParseCardinality(yyjson_val *obj, const string &context) {
+Cardinality ParseCardinality(yyjson_val *obj, const string &context, bool &declared) {
 	auto val = Member(obj, "cardinality");
 	if (!val || yyjson_is_null(val)) {
-		return Cardinality::MANY_TO_ONE;
+		declared = false;
+		return Cardinality::MANY_TO_MANY;
 	}
+	declared = true;
 	if (!yyjson_is_str(val)) {
 		throw InvalidInputException("ossie_load: %s field 'cardinality' must be a string", context);
 	}
@@ -695,7 +697,7 @@ Relationship ParseRelationship(yyjson_val *obj) {
 	result.to_dataset = RequiredNonEmptyString(obj, "to", context);
 	result.from_columns = StringArray(obj, "from_columns", context);
 	result.to_columns = StringArray(obj, "to_columns", context);
-	result.cardinality = ParseCardinality(obj, context);
+	result.cardinality = ParseCardinality(obj, context, result.has_declared_cardinality);
 	result.ai_context = ParseAIContext(obj, context);
 	CheckNonportableExtensions(obj, context);
 
@@ -765,7 +767,9 @@ Model ParseModel(const string &json_text, const RebindMap &rebind) {
 		    "ossie_load: this document declares version \"0.2.0.dev0\", which Ossie 0.3.0.dev0 replaced (there is "
 		    "no 0.2.0 release). Update 'version' to \"0.3.0.dev0\", move portable expressions to top-level "
 		    "'expression.sql', rename 'dialects' to 'nonportable_dialects', and rename 'custom_extensions' to "
-		    "'nonportable_extensions'.");
+		    "'nonportable_extensions'. Note also that 0.3.0.dev0 changed field resolution: field expressions now "
+		    "reference physical source columns directly rather than expanding through other declared fields, so "
+		    "review any field that previously referenced another field before upgrading.");
 	}
 	if (result.spec_version != "0.3.0.dev0") {
 		throw InvalidInputException("ossie_load: unsupported Ossie specification version \"%s\" (expected "
@@ -822,6 +826,7 @@ Model ParseModel(const string &json_text, const RebindMap &rebind) {
 	}
 
 	ValidateModel(result);
+	ComputeCardinality(result);
 	return result;
 }
 

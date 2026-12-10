@@ -73,7 +73,7 @@ eq "5 metrics"                "5" "$LOAD_T SELECT count(*) FROM ossie_metrics();
 eq "32 fields"               "32" "$LOAD_T SELECT count(*) FROM ossie_fields();"
 eq "all 5 datasets resolve"   "5" "$LOAD_T SELECT count(*) FROM ossie_datasets() WHERE resolved;"
 eq "synonyms populated"    "true" "$LOAD_T SELECT count(*) > 0 FROM ossie_metrics() WHERE len(synonyms) > 0;"
-eq "cardinality declared: 4 many_to_one" "4" "$LOAD_T SELECT count(*) FROM ossie_relationships() WHERE cardinality='many_to_one';"
+eq "cardinality derived: 4 many_to_one" "4" "$LOAD_T SELECT count(*) FROM ossie_relationships() WHERE cardinality='many_to_one';"
 eq "time dimension flagged" "true" "$LOAD_T SELECT count(*) > 0 FROM ossie_fields() WHERE is_time;"
 eq "computed field flagged" "true" "$LOAD_T SELECT is_computed FROM ossie_fields() WHERE name='customer_full_name';"
 

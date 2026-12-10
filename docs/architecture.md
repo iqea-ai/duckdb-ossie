@@ -22,7 +22,7 @@ src/
   model/       parser.cpp     JSON -> Model, expressions parsed to trees here
                dialect.cpp    OSSIE_SQL_2026 AST lowering to DuckDB
                validate.cpp   structural & name-resolution checks over the parsed model
-               graph.cpp      relationship cardinality names
+               graph.cpp      relationship cardinality derivation and key verification
                catalog.cpp    source name splitting and catalog lookup
                yaml.cpp       fkYAML -> JSON conversion
   compile/     compile.cpp    resolve -> grain -> plan joins -> rewrite -> emit
@@ -46,8 +46,9 @@ src/
    dataset-scoped metrics reference only own declared fields or `source.<column>`, model-scoped metrics
    reference declared `dataset.field` or `AGG(dataset.metric)`, and `AGG(source.measure)` / `METRIC()` are
    refused.
-3. **Record declared cardinality** for each relationship (`ManyToOne` when omitted, `OneToMany`, or
-   `OneToOne`), matching `core-spec/spec.md` and `wide_table_semantics.md`.
+3. **Derive and verify cardinality** for each relationship against each dataset's declared `primary_key`
+   and `unique_keys` — inferring cardinality from keys when `cardinality` is omitted, and falling back to
+   `many_to_many` when declared keys do not back a declared `ManyToOne`, `OneToMany`, or `OneToOne` edge.
 
 The result lands in `OssieState`, held in the database's `ObjectCache` rather than per connection —
 an MCP server answers on its own connection and must see a model loaded by the init script.
@@ -70,7 +71,7 @@ becomes the root of the join tree. A model-scoped `COUNT(*)` inherits the grain 
 
 **Plan joins.** BFS outward from the root over the relationship graph (ignoring self-relationships).
 Reaching a required dataset by a second, non-tree edge means two routes exist that could produce different
-numbers, so it refuses. Each planned edge is then checked for fan-out against its declared cardinality:
+numbers, so it refuses. Each planned edge is then checked for fan-out against its verified cardinality:
 travelling *toward* the one-side matches at most one row, travelling away from it repeats rows of the grain
 and would inflate every aggregate.
 

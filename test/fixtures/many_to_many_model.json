@@ -823,15 +823,14 @@
         "ss_store_sk"
       ],
       "to_columns": [
-        "s_store_sk"
+        "s_city"
       ],
       "ai_context": {
         "synonyms": [
           "store location relationship",
           "where sale occurred"
         ]
-      },
-      "cardinality": "OneToMany"
+      }
     }
   ],
   "metrics": [

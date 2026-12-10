@@ -83,7 +83,7 @@ records every such refusal and why it exists.
 | `ossie_datasets()` | Datasets, their sources, keys, and whether each source resolves |
 | `ossie_fields()` | Fields with datatype, `is_time`, `is_computed`, expression, synonyms, `display_name`, and `extended_metadata` |
 | `ossie_metrics()` | Model- and dataset-scoped metrics with datatype, expression, synonyms, `dataset`, `display_name`, and `extended_metadata` |
-| `ossie_relationships()` | Relationships with declared cardinality (`many_to_one` default, `one_to_many`, `one_to_one`) |
+| `ossie_relationships()` | Relationships with key-verified cardinality (`many_to_one`, `one_to_many`, `one_to_one`, `many_to_many`) |
 | `ossie_query(metrics, dimensions, filters)` | Compile the request and execute it |
 | `ossie_compile(metrics, dimensions, filters)` | Return the SQL without running it |
 

@@ -48,7 +48,9 @@ pins). The DuckDB version each release targets is noted separately.
     (removing intra-dataset field-to-field expansion), keys/relationships/model-scoped metrics must name
     declared dataset fields, and join `ON` clauses inline field expressions.
   - Enforces non-empty, case-insensitively unique key fields (`apache/ossie#705`) and uses declared
-    relationship `cardinality` (`ManyToOne` default, `OneToMany`, `OneToOne`; `apache/ossie#794`).
+    relationship `cardinality` (`ManyToOne`, `OneToMany`, `OneToOne`; `apache/ossie#794`), verified against each
+    dataset's declared `primary_key` and `unique_keys` (falling back to `many_to_many` when keys are absent or
+    disagree with the declaration).
 - CI's `mcp-round-trip` job runs again and `CI gate` requires it. The community registry now serves
   duckdb_mcp for DuckDB v2.0.0 (teaguesterling/duckdb_mcp#103, closed 2026-10-28).
 
