@@ -122,7 +122,7 @@ refused with *Tool not found*. `scripts/mcp_check.py` asserts this on every push
 ## Building & Contributing
 
 No vcpkg and no build-time dependency fetching. JSON parsing uses the yyjson DuckDB already vendors;
-YAML support is a single vendored header ([third_party/fkyaml](third_party/fkyaml), MIT).
+YAML support is a single header vendored as a git submodule ([third_party/fkYAML](third_party/fkYAML), MIT).
 
 ```sh
 git submodule update --init --recursive
@@ -140,7 +140,7 @@ make test
 For the architecture and how to work on the compiler, see
 [docs/architecture.md](docs/architecture.md).
 
-Issues and pull requests are welcome — most of all for semantic models this extension misinterpets,
+Issues and pull requests are welcome — most of all for semantic models this extension misinterprets,
 since models written by other implementers are the only ones that can catch a disagreement about
 the format. Refer to [CONTRIBUTING.md](CONTRIBUTING.md).
 
