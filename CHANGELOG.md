@@ -11,9 +11,25 @@ pins). The DuckDB version each release targets is noted separately.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-10
+
+Targets DuckDB **v2.0.1**. No source change. DuckDB v2.0.0 keeps the 0.3.0 build, and v1.5.6 keeps 0.2.0.
+
 ### Changed
+- Built against DuckDB v2.0.1 (8d78114e90) and the current tip of extension-ci-tools `v2.0-cyanoptera`
+  (4adfda7). CI builds, loads and tests the artifact for v2.0.1, and the registry build for 2.0.1 is
+  the one this release asks for.
+- `test/sql/ossie_sql_2026.test` now asserts the right answer for `INTERVAL 30 DAY` beside
+  `INTERVAL 1 MONTH`. DuckDB 2.0.1 fixed the optimizer defect the test used to pin, so the test fails
+  on 2.0.0. `docs/limitations.md` keeps the entry, marked fixed in 2.0.1, for the versions that
+  still have it.
+- `test/sql/ossie_differential.test` uses `{TEST_DIR}` in place of the deprecated `__TEST_DIR__`.
 - CI's `mcp-round-trip` job runs again and `CI gate` requires it. The community registry now serves
   duckdb_mcp for DuckDB v2.0.0 (teaguesterling/duckdb_mcp#103, closed 2026-10-28).
+
+### Known issues
+- The DuckDB interval defect listed under 0.2.0 is fixed in v2.0.1. It is still present in v2.0.0
+  and v1.5.x.
 
 ## [0.3.0] - 2026-10-21
 
@@ -196,7 +212,8 @@ most likely to affect you:
 - **No row cap.** `ossie_query` takes metrics, dimensions, and filters and nothing else, so a
   high-cardinality dimension returns every row
 
-[Unreleased]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/iqea-ai/duckdb-ossie/compare/v0.1.0...v0.1.1
