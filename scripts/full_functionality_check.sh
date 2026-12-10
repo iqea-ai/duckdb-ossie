@@ -62,7 +62,7 @@ has "ossie_compile names the fix" "ossie_load" "SELECT ossie_compile(['total_sal
 g "J2  load a model against real tables"
 q "CALL dsdgen(sf = 0.01);" >/dev/null 2>&1 || true
 eq "TPC-DS data present" "true" "SELECT count(*) > 0 FROM tpcds.main.store_sales;"
-eq "model loads and every source resolves" "tpcds_retail_model|0.2.0.dev0|5|31|4|5" \
+eq "model loads and every source resolves" "tpcds_retail_model|0.3.0.dev0|5|32|4|5" \
    "CALL ossie_load('$FIX/tpcds_semantic_model.json', rebind => MAP{'tpcds.public':'tpcds.main'}, validate_sources => true);"
 has "a wrong rebind reports all unresolved sources at once" "dataset sources do not exist" \
    "CALL ossie_load('$FIX/tpcds_semantic_model.json', rebind => MAP{'tpcds.public':'nope.nope'}, validate_sources => true);"
@@ -70,7 +70,7 @@ has "a wrong rebind reports all unresolved sources at once" "dataset sources do 
 # --------------------------------------------------------------- J3
 g "J3  an agent can discover the vocabulary"
 eq "5 metrics"                "5" "$LOAD_T SELECT count(*) FROM ossie_metrics();"
-eq "31 fields"               "31" "$LOAD_T SELECT count(*) FROM ossie_fields();"
+eq "32 fields"               "32" "$LOAD_T SELECT count(*) FROM ossie_fields();"
 eq "all 5 datasets resolve"   "5" "$LOAD_T SELECT count(*) FROM ossie_datasets() WHERE resolved;"
 eq "synonyms populated"    "true" "$LOAD_T SELECT count(*) > 0 FROM ossie_metrics() WHERE len(synonyms) > 0;"
 eq "cardinality derived: 4 many_to_one" "4" "$LOAD_T SELECT count(*) FROM ossie_relationships() WHERE cardinality='many_to_one';"
@@ -163,31 +163,30 @@ eq "same filter permitted when the flag is on" "true" \
 has "LIKE is an operator, so it passes with the flag off" "SELECT" \
    "$LOAD_T SELECT ossie_compile(['total_sales'],[],['item.i_brand LIKE item.i_brand']);"
 
-# --------------------------------------------------------------- known defects
-g "KNOWN DEFECTS  (reported, do not gate exit code)"
+# --------------------------------------------------------------- name resolution (#486)
+g "NAME RESOLUTION  (field expressions read source columns, not other fields)"
 NEST="$TMP/nested.json"
 python3 - "$NEST" <<'PY'
 import json,sys
 def f(n,e=None): return {"name":n,"datatype":"String",
-  "expression":{"dialects":[{"dialect":"ANSI_SQL","expression":e or n}]}}
-json.dump({"version":"0.2.0.dev0","name":"nested","datasets":[
+  "expression":{"nonportable_dialects":[{"dialect":"ANSI_SQL","expression":e or n}]}}
+json.dump({"version":"0.3.0.dev0","name":"nested","datasets":[
  {"name":"nf","source":"tpcds.main.nf","fields":[f("k1"),f("amt")]},
  {"name":"nd","source":"tpcds.main.nd","primary_key":["k1"],
   "fields":[f("k1"),f("label"),f("mid","label || 'M'"),f("outer_f","mid || 'O'")]}],
  "relationships":[{"name":"r","from":"nf","to":"nd","from_columns":["k1"],"to_columns":["k1"]}],
- "metrics":[{"name":"total","expression":{"dialects":[{"dialect":"ANSI_SQL","expression":"SUM(nf.amt)"}]}}]},
+ "metrics":[{"name":"total","expression":{"nonportable_dialects":[{"dialect":"ANSI_SQL","expression":"SUM(nf.amt)"}]}}]},
  open(sys.argv[1],"w"))
 PY
 NOUT="$(q "CREATE OR REPLACE TABLE tpcds.main.nf(k1 INT, amt DECIMAL(10,2));
            CREATE OR REPLACE TABLE tpcds.main.nd(k1 INT, label VARCHAR, mid VARCHAR);
            INSERT INTO tpcds.main.nf VALUES (1,10.00);
-           INSERT INTO tpcds.main.nd VALUES (1,'REAL','DECOY');
+           INSERT INTO tpcds.main.nd VALUES (1,'REAL','SRC_MID');
            CALL ossie_load('$NEST');
            SELECT * FROM ossie_query(['total'],['nd.outer_f']);" | tail -1)"
-[ "$NOUT" = "REALMO|10.00" ] \
-  && ok "nested computed field resolves transitively" \
-  || xf "nested computed field shadowed by a physical column" \
-        "model defines outer_f=(label||'M')||'O' -> want REALMO|10.00, got '$NOUT'. InlineFields does not recurse."
+[ "$NOUT" = "SRC_MIDO|10.00" ] \
+  && ok "field expression reads source column directly (no field-to-field shadowing)" \
+  || bad "field expression reads source column directly" "SRC_MIDO|10.00" "$NOUT"
 
 # --------------------------------------------------------------- optional MCP
 g "MCP publication (optional)"

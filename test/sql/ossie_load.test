@@ -8,26 +8,26 @@ require ossie
 query TTIIII
 CALL ossie_load('test/fixtures/tpcds_semantic_model.json');
 ----
-tpcds_retail_model	0.2.0.dev0	5	31	4	5
+tpcds_retail_model	0.3.0.dev0	5	32	4	5
 
 # rebind remaps the warehouse prefix onto the local catalog; counts are unaffected.
 query TTIIII
 CALL ossie_load('test/fixtures/tpcds_semantic_model.json', rebind => MAP{'tpcds.public': 'tpcds.main'});
 ----
-tpcds_retail_model	0.2.0.dev0	5	31	4	5
+tpcds_retail_model	0.3.0.dev0	5	32	4	5
 
 statement error
 CALL ossie_load('/does/not/exist.json');
 ----
 IO Error
 
-# Ossie 0.2.0.dev0 removed the `semantic_model` array: a document is one model at its root. An old
+# Ossie 0.3.0.dev0 puts one model at the root (removing the legacy `semantic_model` array). An old
 # file is refused at load with the migration spelled out, so an agent or a person can fix it from
 # the message alone.
 statement error
 CALL ossie_load('test/fixtures/invalid/semantic_model_wrapper.json');
 ----
-this document wraps its model in a 'semantic_model' array, which Ossie 0.2.0.dev0 removed. Each document now holds one model at its root: move the model's properties (name, datasets, relationships, metrics, ...) to the top level and delete 'semantic_model'.
+this document wraps its model in a 'semantic_model' array, which Ossie 0.3.0.dev0 removed. Each document now holds one model at its root: move the model's properties (name, datasets, relationships, metrics, ...) to the top level and delete 'semantic_model'.
 
 # validate_sources is off by default, so a model loads with no local tables at all.
 statement ok
@@ -54,7 +54,7 @@ CREATE TABLE store(a INT);
 query TTIIII
 CALL ossie_load('test/fixtures/tpcds_semantic_model.json', rebind => MAP{'tpcds.public': 'memory.main'}, validate_sources => true);
 ----
-tpcds_retail_model	0.2.0.dev0	5	31	4	5
+tpcds_retail_model	0.3.0.dev0	5	32	4	5
 
 # The model is held per database, not per connection: an MCP server answers on its own connection
 # and must see a model loaded by the init script.
@@ -65,3 +65,13 @@ query I con2
 SELECT count(*) FROM ossie_metrics();
 ----
 5
+
+# NULL boolean named parameters default cleanly instead of crashing on GetValue<bool>().
+statement ok
+CALL ossie_load('test/fixtures/tpcds_semantic_model.json', validate_sources => NULL, allow_filter_functions => NULL);
+
+# NULL list argument to ossie_query() fails cleanly rather than hitting an internal binder error.
+statement error
+SELECT * FROM ossie_query(NULL);
+----
+at least one metric is required

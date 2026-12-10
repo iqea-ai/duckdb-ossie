@@ -7,11 +7,16 @@
 namespace duckdb {
 namespace ossie {
 
-//! Dialects whose expressions this extension can execute, in order of preference when an expression
-//! carries more than one. OSSIE_SQL_2026 comes first: the spec defines it, and names it the default.
+//! Executable expression forms, in order of preference:
+//!   1. Top-level `expression.sql`, written in `OSSIE_SQL_2026` (the sole portable form in Ossie 0.3.0.dev0),
+//!      lowered to DuckDB in dialect.cpp.
+//!   2. `DUCKDB` in `expression.nonportable_dialects`, executed directly as DuckDB SQL.
+//!   3. `ANSI_SQL` in `expression.nonportable_dialects`, executed directly as DuckDB SQL.
+//! An `OSSIE_SQL_2026` entry inside `nonportable_dialects` is opaque per apache/ossie#868 and is not executed.
 //! constexpr rather than defined in dialect.cpp: parser.cpp builds a namespace-scope array from these, and
 //! a definition in another translation unit could still be uninitialized when that array is.
 constexpr const char *OSSIE_SQL_2026 = "OSSIE_SQL_2026";
+constexpr const char *DUCKDB_SQL = "DUCKDB";
 constexpr const char *ANSI_SQL = "ANSI_SQL";
 
 //! Rewrite an OSSIE_SQL_2026 expression tree in place into one DuckDB executes with the meaning the
@@ -21,6 +26,9 @@ constexpr const char *ANSI_SQL = "ANSI_SQL";
 //! rather than returning a number nobody specified. `context` begins every error: the caller
 //! prefixes it, "ossie_load: field ..." at load or "ossie: filter ..." for a request.
 void LowerOssieSql2026(unique_ptr<ParsedExpression> &expr, const string &context);
+
+//! Named SQL aggregate functions recognized across validation, grain analysis, and filter routing.
+bool IsAggregateName(const string &name);
 
 } // namespace ossie
 } // namespace duckdb

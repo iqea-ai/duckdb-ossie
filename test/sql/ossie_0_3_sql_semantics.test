@@ -1,0 +1,313 @@
+# name: test/sql/ossie_0_3_sql_semantics.test
+# description: OSSIE_SQL_2026 0.3.0.dev0 semantics: ISO DAYOFWEEK (#848), DATEDIFF boundaries (#816), ROUND & / (#687), window NULLS (#587), and full aggregate vocabulary
+# group: [sql]
+
+require ossie
+
+# --- ISO 8601 DAYOFWEEK (#848), DATEDIFF boundaries (#816), ROUND & true division (#687) -------------
+
+statement ok
+CREATE TABLE events(
+  id INT,
+  grp VARCHAR,
+  num INT,
+  den INT,
+  dec_val DECIMAL(10,3),
+  dbl_val DOUBLE,
+  d1 DATE,
+  d2 DATE,
+  ts1 TIMESTAMP,
+  ts2 TIMESTAMP
+);
+
+statement ok
+INSERT INTO events VALUES
+  (1, 'a', 5, 2,  2.500,  2.5, DATE '2015-12-31', DATE '2016-01-01', TIMESTAMP '2026-01-01 23:59:59', TIMESTAMP '2026-01-02 00:00:01'),
+  (2, 'a', 3, 2, -2.500, -2.5, DATE '2026-01-04', DATE '2026-01-05', TIMESTAMP '2026-01-01 00:59:59', TIMESTAMP '2026-01-01 01:00:00'),
+  (3, 'b', 1, 4,  0.125,  3.5, DATE '2026-01-03', DATE '2026-01-04', TIMESTAMP '2026-01-01 00:00:59', TIMESTAMP '2026-01-01 00:01:00'),
+  (4, 'b', 7, 2,  1.250, -3.5, DATE '2026-01-05', DATE '2026-01-04', TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01 00:00:01');
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "sql_semantics",
+  "datasets": [
+    {
+      "name": "e",
+      "source": "memory.main.events",
+      "primary_key": ["id"],
+      "fields": [
+        {"name": "id", "datatype": "Integer", "expression": {"sql": "id"}},
+        {"name": "grp", "datatype": "String", "expression": {"sql": "grp"}},
+        {"name": "num", "datatype": "Integer", "expression": {"sql": "num"}},
+        {"name": "dec_val", "datatype": "Decimal", "expression": {"sql": "dec_val"}},
+        {"name": "d1", "datatype": "Date", "expression": {"sql": "d1"}},
+        {"name": "dow_extract", "datatype": "Integer", "expression": {"sql": "EXTRACT(DAYOFWEEK FROM d1)"}},
+        {"name": "dow_part", "datatype": "Integer", "expression": {"sql": "DATE_PART(''dayofweek'', d1)"}},
+        {"name": "diff_year", "datatype": "Integer", "expression": {"sql": "DATEDIFF(year, d1, d2)"}},
+        {"name": "diff_month", "datatype": "Integer", "expression": {"sql": "DATEDIFF(month, d1, d2)"}},
+        {"name": "diff_week", "datatype": "Integer", "expression": {"sql": "DATEDIFF(week, d1, d2)"}},
+        {"name": "diff_day_ts", "datatype": "Integer", "expression": {"sql": "DATEDIFF(day, ts1, ts2)"}},
+        {"name": "diff_hour_ts", "datatype": "Integer", "expression": {"sql": "DATEDIFF(hour, ts1, ts2)"}},
+        {"name": "diff_min_ts", "datatype": "Integer", "expression": {"sql": "DATEDIFF(minute, ts1, ts2)"}},
+        {"name": "diff_sec_ts", "datatype": "Integer", "expression": {"sql": "DATEDIFF(second, ts1, ts2)"}},
+        {"name": "true_div", "datatype": "Float", "expression": {"sql": "num / den"}},
+        {"name": "round_dec0", "datatype": "Decimal", "expression": {"sql": "ROUND(dec_val, 0)"}},
+        {"name": "round_dec2", "datatype": "Decimal", "expression": {"sql": "ROUND(dec_val, 2)"}},
+        {"name": "round_dbl0", "datatype": "Float", "expression": {"sql": "ROUND(dbl_val, 0)"}}
+      ],
+      "metrics": [
+        {"name": "row_cnt", "datatype": "Integer", "expression": {"sql": "COUNT(*)"}},
+        {"name": "ds_p50_cont", "datatype": "Float", "expression": {"sql": "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY num)"}},
+        {"name": "ds_p50_disc", "datatype": "Integer", "expression": {"sql": "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY num)"}},
+        {"name": "ds_approx_p50", "datatype": "Float", "expression": {"sql": "APPROX_PERCENTILE(num, 0.5)"}}
+      ]
+    }
+  ],
+  "metrics": [
+    {"name": "m_stddev_pop", "datatype": "Float", "expression": {"sql": "STDDEV_POP(e.num)"}},
+    {"name": "m_stddev_samp", "datatype": "Float", "expression": {"sql": "STDDEV_SAMP(e.num)"}},
+    {"name": "m_var_pop", "datatype": "Float", "expression": {"sql": "VAR_POP(e.num)"}},
+    {"name": "m_var_samp", "datatype": "Float", "expression": {"sql": "VAR_SAMP(e.num)"}},
+    {"name": "m_p50_cont", "datatype": "Float", "expression": {"sql": "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY e.num)"}},
+    {"name": "m_p50_disc", "datatype": "Integer", "expression": {"sql": "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY e.num)"}},
+    {"name": "m_approx_distinct", "datatype": "Integer", "expression": {"sql": "APPROX_COUNT_DISTINCT(e.num)"}},
+    {"name": "m_approx_p50", "datatype": "Float", "expression": {"sql": "APPROX_PERCENTILE(e.num, 0.5)"}},
+    {"name": "m_filtered_sum", "datatype": "Integer", "expression": {"sql": "SUM(e.num) FILTER (WHERE e.grp = ''a'')"}},
+    {"name": "m_filtered_approx_p50", "datatype": "Float", "expression": {"sql": "APPROX_PERCENTILE(e.num, 0.5) FILTER (WHERE e.grp = ''a'')"}}
+  ]
+}') TO '{TEST_DIR}/sql_semantics.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/sql_semantics.json', allow_filter_functions => true, validate_sources => true);
+
+# ISO 8601 DAYOFWEEK: 2015-12-31 = Thu(4), 2026-01-04 = Sun(7), 2026-01-03 = Sat(6), 2026-01-05 = Mon(1)
+query III
+SELECT "e.id", "e.dow_extract", "e.dow_part"
+FROM ossie_query(['e.row_cnt'], ['e.id', 'e.dow_extract', 'e.dow_part'])
+ORDER BY 1;
+----
+1	4	4
+2	7	7
+3	6	6
+4	1	1
+
+# ISO DAYOFWEEK also applies inside request filters (Sunday = 7, NOT DuckDB's 0)
+query I
+SELECT * FROM ossie_query(['e.row_cnt'], [], ['EXTRACT(DAYOFWEEK FROM e.d1) = 7']);
+----
+1
+
+query I
+SELECT * FROM ossie_query(['e.row_cnt'], [], ['DATE_PART(''dayofweek'', e.d1) = 7']);
+----
+1
+
+# DATEDIFF boundary crossings (#816):
+# Row 1: 2015-12-31 -> 2016-01-01 crosses 1 year, 1 month, 0 week boundaries; ts crosses 1 day boundary
+# Row 2: 2026-01-04 (Sun) -> 2026-01-05 (Mon) crosses 1 Monday week boundary; ts crosses 1 hour boundary
+# Row 3: 2026-01-03 (Sat) -> 2026-01-04 (Sun) crosses 0 Monday week boundaries; ts crosses 1 minute boundary
+# Row 4: 2026-01-05 (Mon) -> 2026-01-04 (Sun) crosses -1 Monday week boundaries; ts crosses 1 second boundary
+query IIIIIIII
+SELECT "e.id", "e.diff_year", "e.diff_month", "e.diff_week",
+       "e.diff_day_ts", "e.diff_hour_ts", "e.diff_min_ts", "e.diff_sec_ts"
+FROM ossie_query(['e.row_cnt'],
+                 ['e.id', 'e.diff_year', 'e.diff_month', 'e.diff_week',
+                  'e.diff_day_ts', 'e.diff_hour_ts', 'e.diff_min_ts', 'e.diff_sec_ts'])
+ORDER BY 1;
+----
+1	1	1	0	1	1	1	2
+2	0	0	1	0	1	1	1
+3	0	0	0	0	0	1	1
+4	0	0	-1	0	0	0	1
+
+# ROUND half away from zero and true division `/` (#687)
+query IRRRR
+SELECT "e.id", "e.true_div", "e.round_dec0", "e.round_dec2", "e.round_dbl0"
+FROM ossie_query(['e.row_cnt'], ['e.id', 'e.true_div', 'e.round_dec0', 'e.round_dec2', 'e.round_dbl0'])
+ORDER BY 1;
+----
+1	2.5	3	2.50	3.0
+2	1.5	-3	-2.50	-3.0
+3	0.25	0	0.13	4.0
+4	3.5	1	1.25	-4.0
+
+# All newly recognized OSSIE_SQL_2026 aggregates resolve grain and match direct DuckDB SQL
+query I
+SELECT count(*) FROM (
+  (SELECT * FROM ossie_query(
+      ['m_stddev_pop', 'm_stddev_samp', 'm_var_pop', 'm_var_samp',
+       'm_p50_cont', 'm_p50_disc', 'm_approx_distinct', 'm_approx_p50',
+       'm_filtered_sum', 'm_filtered_approx_p50',
+       'e.ds_p50_cont', 'e.ds_p50_disc', 'e.ds_approx_p50'])
+   EXCEPT
+   SELECT STDDEV_POP(num), STDDEV_SAMP(num), VAR_POP(num), VAR_SAMP(num),
+          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY num),
+          PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY num),
+          APPROX_COUNT_DISTINCT(num),
+          APPROX_QUANTILE(num, 0.5),
+          SUM(num) FILTER (WHERE grp = 'a'),
+          APPROX_QUANTILE(num, 0.5) FILTER (WHERE grp = 'a'),
+          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY num),
+          PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY num),
+          APPROX_QUANTILE(num, 0.5)
+   FROM events)
+  UNION ALL
+  (SELECT STDDEV_POP(num), STDDEV_SAMP(num), VAR_POP(num), VAR_SAMP(num),
+          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY num),
+          PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY num),
+          APPROX_COUNT_DISTINCT(num),
+          APPROX_QUANTILE(num, 0.5),
+          SUM(num) FILTER (WHERE grp = 'a'),
+          APPROX_QUANTILE(num, 0.5) FILTER (WHERE grp = 'a'),
+          PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY num),
+          PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY num),
+          APPROX_QUANTILE(num, 0.5)
+   FROM events
+   EXCEPT
+   SELECT * FROM ossie_query(
+      ['m_stddev_pop', 'm_stddev_samp', 'm_var_pop', 'm_var_samp',
+       'm_p50_cont', 'm_p50_disc', 'm_approx_distinct', 'm_approx_p50',
+       'm_filtered_sum', 'm_filtered_approx_p50',
+       'e.ds_p50_cont', 'e.ds_p50_disc', 'e.ds_approx_p50']))
+);
+----
+0
+
+# --- Window ORDER BY default NULL placement (#587) ---------------------------------------------------
+# Omitted NULLS FIRST/LAST is normalized explicitly: ASC -> NULLS LAST, DESC -> NULLS FIRST,
+# while explicit clauses are preserved intact (immune to DuckDB's default_null_order setting).
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "win_nulls",
+  "datasets": [
+    {
+      "name": "e",
+      "source": "memory.main.events",
+      "fields": [
+        {"name": "id", "expression": {"sql": "id"}},
+        {"name": "rn_asc", "expression": {"sql": "ROW_NUMBER() OVER (ORDER BY num)"}},
+        {"name": "rn_desc", "expression": {"sql": "ROW_NUMBER() OVER (ORDER BY num DESC)"}},
+        {"name": "rn_desc_explicit_last", "expression": {"sql": "ROW_NUMBER() OVER (ORDER BY num DESC NULLS LAST)"}}
+      ],
+      "metrics": [
+        {"name": "cnt", "expression": {"sql": "COUNT(*)"}}
+      ]
+    }
+  ]
+}') TO '{TEST_DIR}/win_nulls.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/win_nulls.json');
+
+query T
+SELECT ossie_compile(['e.cnt'], ['e.rn_asc'], []);
+----
+SELECT row_number() OVER (ORDER BY e.num ASC NULLS LAST) AS "e.rn_asc", count_star() AS "e.cnt" FROM memory.main.events AS e GROUP BY row_number() OVER (ORDER BY e.num ASC NULLS LAST)
+
+query T
+SELECT ossie_compile(['e.cnt'], ['e.rn_desc'], []);
+----
+SELECT row_number() OVER (ORDER BY e.num DESC NULLS FIRST) AS "e.rn_desc", count_star() AS "e.cnt" FROM memory.main.events AS e GROUP BY row_number() OVER (ORDER BY e.num DESC NULLS FIRST)
+
+query T
+SELECT ossie_compile(['e.cnt'], ['e.rn_desc_explicit_last'], []);
+----
+SELECT row_number() OVER (ORDER BY e.num DESC NULLS LAST) AS "e.rn_desc_explicit_last", count_star() AS "e.cnt" FROM memory.main.events AS e GROUP BY row_number() OVER (ORDER BY e.num DESC NULLS LAST)
+
+# --- GREATEST / LEAST arity guard & APPROX_PERCENTILE DISTINCT preservation -------------------------
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"bad_greatest","datasets":[{"name":"e","source":"memory.main.events","fields":[{"name":"x","expression":{"sql":"GREATEST()"}}]}]}')
+TO '{TEST_DIR}/bad_greatest.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/bad_greatest.json');
+----
+calls GREATEST with 0 argument(s)
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"bad_least","datasets":[{"name":"e","source":"memory.main.events","fields":[{"name":"x","expression":{"sql":"LEAST()"}}]}]}')
+TO '{TEST_DIR}/bad_least.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/bad_least.json');
+----
+calls LEAST with 0 argument(s)
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"ap_distinct","datasets":[{"name":"e","source":"memory.main.events","fields":[{"name":"num","expression":{"sql":"num"}}],"metrics":[{"name":"p50_distinct","expression":{"sql":"APPROX_PERCENTILE(DISTINCT num, 0.5)"}}]}]}')
+TO '{TEST_DIR}/ap_distinct.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/ap_distinct.json');
+
+query T
+SELECT ossie_compile(['e.p50_distinct'], [], []);
+----
+SELECT approx_quantile(DISTINCT e.num, 0.5) AS "e.p50_distinct" FROM memory.main.events AS e
+
+# --- 1-argument CONCAT returns VARCHAR & subqueries are rejected in OSSIE_SQL_2026 ------------------
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"concat_one","datasets":[{"name":"e","source":"memory.main.events","fields":[{"name":"id_str","expression":{"sql":"CONCAT(id)"}},{"name":"null_str","expression":{"sql":"CONCAT(NULL)"}}],"metrics":[{"name":"cnt","expression":{"sql":"COUNT(*)"}}]}]}')
+TO '{TEST_DIR}/concat_one.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/concat_one.json');
+
+query TTT
+SELECT typeof("e.id_str"), "e.id_str", "e.null_str"
+FROM ossie_query(['e.cnt'], ['e.id_str', 'e.null_str'])
+ORDER BY 2
+LIMIT 1;
+----
+VARCHAR	1	NULL
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"subq_field","datasets":[{"name":"e","source":"memory.main.events","fields":[{"name":"x","expression":{"sql":"(SELECT 1)"}}]}]}')
+TO '{TEST_DIR}/subq_field.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/subq_field.json');
+----
+contains a subquery, which OSSIE_SQL_2026 does not support
+
+# --- TRUNCATE, REGEXP_COUNT, CURRENT_TIMESTAMP(), CURRENT_TIME() lowering ---------------------------
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "extra_funcs",
+  "datasets": [{
+    "name": "e",
+    "source": "memory.main.events",
+    "fields": [
+      {"name": "id", "expression": {"sql": "id"}},
+      {"name": "tr_1", "expression": {"sql": "TRUNCATE(3.14159)"}},
+      {"name": "tr_2", "expression": {"sql": "TRUNCATE(3.14159, 2)"}},
+      {"name": "rc", "expression": {"sql": "REGEXP_COUNT(''a1b2c3'', ''[0-9]'')"}},
+      {"name": "rc_null", "expression": {"sql": "REGEXP_COUNT(NULL, ''[0-9]'')"}},
+      {"name": "now_ts", "expression": {"sql": "CURRENT_TIMESTAMP() IS NOT NULL"}},
+      {"name": "now_t", "expression": {"sql": "CURRENT_TIME() IS NOT NULL"}}
+    ],
+    "metrics": [{"name": "cnt", "expression": {"sql": "COUNT(*)"}}]
+  }]
+}') TO '{TEST_DIR}/extra_funcs.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/extra_funcs.json');
+
+query RRITT
+SELECT "e.tr_1", "e.tr_2", "e.rc", "e.rc_null", "e.now_ts"
+FROM ossie_query(['e.cnt'], ['e.tr_1', 'e.tr_2', 'e.rc', 'e.rc_null', 'e.now_ts']);
+----
+3	3.14	3	NULL	true
+
+# CURRENT_TIME() lowers to DuckDB's get_current_time() (identical to bare CURRENT_TIME; executes when icu is loaded)
+query T
+SELECT ossie_compile(['e.cnt'], ['e.now_t'], []);
+----
+SELECT (get_current_time() IS NOT NULL) AS "e.now_t", count_star() AS "e.cnt" FROM memory.main.events AS e GROUP BY (get_current_time() IS NOT NULL)

@@ -36,7 +36,7 @@ unique_ptr<TableRef> QueryBindReplace(ClientContext &context, TableFunctionBindI
 } // namespace
 
 void RegisterQueryFunction(ExtensionLoader &loader) {
-	auto list = LogicalType::LIST(LogicalType::ANY);
+	auto list = LogicalType::LIST(LogicalType::VARCHAR);
 	TableFunctionSet ossie_query("ossie_query");
 	for (idx_t arity = 1; arity <= 3; arity++) {
 		TableFunction variant("ossie_query", vector<LogicalType>(arity, list), nullptr);

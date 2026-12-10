@@ -1,0 +1,556 @@
+# name: test/sql/ossie_0_3_dataset_metrics_agg.test
+# description: Dataset-scoped metrics (#591, issue #18), source.column (#633), AGG() (#703, #726), and reserved METRIC() (#774)
+# group: [sql]
+
+require ossie
+
+require tpcds
+
+# --- Issue #18 minimal repro: dataset-scoped COUNT(*) over 3-row table -------------------------------
+
+statement ok
+CREATE TABLE mini_orders(order_id INT);
+
+statement ok
+INSERT INTO mini_orders VALUES (1), (2), (3);
+
+statement ok
+COPY (SELECT 'version: "0.3.0.dev0"
+name: mini
+datasets:
+  - name: orders
+    source: memory.main.mini_orders
+    primary_key: [order_id]
+    fields:
+      - name: order_id
+        expression: {sql: order_id}
+        datatype: Integer
+    metrics:
+      - name: order_count
+        expression: {sql: COUNT(*)}
+        datatype: Integer')
+TO '{TEST_DIR}/mini.yaml' (FORMAT csv, HEADER false, QUOTE '');
+
+query TTIIII
+CALL ossie_load('{TEST_DIR}/mini.yaml', validate_sources => true);
+----
+mini	0.3.0.dev0	1	1	0	1
+
+query TTT
+SELECT name, dataset, expression FROM ossie_metrics();
+----
+orders.order_count	orders	COUNT(*)
+
+query I
+SELECT * FROM ossie_query(['orders.order_count']);
+----
+3
+
+# --- Differential test: upstream TPC-DS example dataset-scoped store_sales.total_quantity ------------
+
+statement ok
+CALL dsdgen(sf = 0.01);
+
+statement ok
+CALL ossie_load('test/fixtures/conformance/examples/tpcds_semantic_model.yaml',
+                rebind => MAP{'tpcds.public': 'memory.main'},
+                validate_sources => true);
+
+query I
+SELECT count(*) FROM (
+  (SELECT * FROM ossie_query(['total_sales', 'store_sales.total_quantity'], ['item.i_brand'])
+   EXCEPT
+   SELECT i_brand, SUM(ss_ext_sales_price), SUM(ss_quantity)
+   FROM store_sales JOIN item ON ss_item_sk = i_item_sk
+   GROUP BY i_brand)
+  UNION ALL
+  (SELECT i_brand, SUM(ss_ext_sales_price), SUM(ss_quantity)
+   FROM store_sales JOIN item ON ss_item_sk = i_item_sk
+   GROUP BY i_brand
+   EXCEPT
+   SELECT * FROM ossie_query(['total_sales', 'store_sales.total_quantity'], ['item.i_brand']))
+);
+----
+0
+
+# --- Differential test: computed field vs source.column (#633) and AGG(dataset.metric) (#703) --------
+# Field `amount` computes `amount - discount`, while `source.amount` reads the physical column `amount`
+# directly (and `source.raw_qty` reads an undeclared physical column). `AGG(orders.gross_total)` inside
+# a model-scoped metric must NOT re-expand `orders.amount` into `amount - discount`.
+
+statement ok
+CREATE TABLE sc_orders(id INT, cust_id INT, amount DECIMAL(10,2), discount DECIMAL(10,2), raw_qty INT);
+
+statement ok
+CREATE TABLE sc_customers(id INT, segment VARCHAR);
+
+statement ok
+INSERT INTO sc_orders VALUES
+  (1, 10, 100.00, 10.00, 2),
+  (2, 10,  50.00,  5.00, 1),
+  (3, 20, 200.00, 40.00, 4);
+
+statement ok
+INSERT INTO sc_customers VALUES
+  (10, 'RETAIL'),
+  (20, 'ENTERPRISE');
+
+statement ok
+COPY (SELECT '{
+  "version": "0.3.0.dev0",
+  "name": "scoping_model",
+  "datasets": [
+    {
+      "name": "orders",
+      "source": "memory.main.sc_orders",
+      "primary_key": ["id"],
+      "fields": [
+        {"name": "id", "datatype": "Integer", "expression": {"sql": "id"}},
+        {"name": "cust_id", "datatype": "Integer", "expression": {"sql": "cust_id"}},
+        {"name": "amount", "datatype": "Decimal", "expression": {"sql": "amount - discount"}}
+      ],
+      "metrics": [
+        {"name": "order_count", "datatype": "Integer", "expression": {"sql": "COUNT(*)"}},
+        {"name": "net_total", "datatype": "Decimal", "expression": {"sql": "SUM(amount)"}},
+        {"name": "gross_total", "datatype": "Decimal", "expression": {"sql": "SUM(source.amount)"}},
+        {"name": "gross_upper", "datatype": "Decimal", "expression": {"sql": "SUM(SOURCE.amount)"}},
+        {"name": "raw_qty_total", "datatype": "Integer", "expression": {"sql": "SUM(source.raw_qty)"}}
+      ]
+    },
+    {
+      "name": "customers",
+      "source": "memory.main.sc_customers",
+      "primary_key": ["id"],
+      "fields": [
+        {"name": "id", "datatype": "Integer", "expression": {"sql": "id"}},
+        {"name": "segment", "datatype": "String", "expression": {"sql": "segment"}}
+      ],
+      "metrics": [
+        {"name": "customer_count", "datatype": "Integer", "expression": {"sql": "COUNT(*)"}}
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "name": "orders_to_customers",
+      "from": "orders",
+      "to": "customers",
+      "from_columns": ["cust_id"],
+      "to_columns": ["id"]
+    }
+  ],
+  "metrics": [
+    {"name": "avg_net_order", "datatype": "Decimal",
+     "expression": {"sql": "AGG(orders.net_total) / agg(orders.order_count)"}},
+    {"name": "gross_minus_net", "datatype": "Decimal",
+     "expression": {"sql": "AGG(orders.gross_total) - AGG(orders.net_total)"}},
+    {"name": "orders_per_customer", "datatype": "Decimal",
+     "expression": {"sql": "AGG(orders.order_count) / COUNT(DISTINCT customers.id)"}}
+  ]
+}') TO '{TEST_DIR}/scoping.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query TTIIII
+CALL ossie_load('{TEST_DIR}/scoping.json', validate_sources => true);
+----
+scoping_model	0.3.0.dev0	2	5	1	9
+
+query TT
+SELECT name, dataset FROM ossie_metrics() ORDER BY name;
+----
+avg_net_order	NULL
+customers.customer_count	customers
+gross_minus_net	NULL
+orders.gross_total	orders
+orders.gross_upper	orders
+orders.net_total	orders
+orders.order_count	orders
+orders.raw_qty_total	orders
+orders_per_customer	NULL
+
+# Differential EXCEPT: field `amount` vs `source.amount` vs `source.raw_qty` vs `AGG(...)`
+query I
+SELECT count(*) FROM (
+  (SELECT * FROM ossie_query(
+      ['orders.order_count', 'orders.net_total', 'orders.gross_total', 'orders.gross_upper',
+       'orders.raw_qty_total', 'avg_net_order', 'gross_minus_net'],
+      ['customers.segment'])
+   EXCEPT
+   SELECT c.segment,
+          COUNT(*),
+          SUM(o.amount - o.discount),
+          SUM(o.amount),
+          SUM(o.amount),
+          SUM(o.raw_qty),
+          SUM(o.amount - o.discount) / COUNT(*),
+          SUM(o.amount) - SUM(o.amount - o.discount)
+   FROM sc_orders o JOIN sc_customers c ON o.cust_id = c.id
+   GROUP BY c.segment)
+  UNION ALL
+  (SELECT c.segment,
+          COUNT(*),
+          SUM(o.amount - o.discount),
+          SUM(o.amount),
+          SUM(o.amount),
+          SUM(o.raw_qty),
+          SUM(o.amount - o.discount) / COUNT(*),
+          SUM(o.amount) - SUM(o.amount - o.discount)
+   FROM sc_orders o JOIN sc_customers c ON o.cust_id = c.id
+   GROUP BY c.segment
+   EXCEPT
+   SELECT * FROM ossie_query(
+      ['orders.order_count', 'orders.net_total', 'orders.gross_total', 'orders.gross_upper',
+       'orders.raw_qty_total', 'avg_net_order', 'gross_minus_net'],
+      ['customers.segment']))
+);
+----
+0
+
+# Non-vacuity and exact spot check: RETAIL has 2 orders, net 135, gross 150, discount 15
+query TIRRR
+SELECT "customers.segment", "orders.order_count", "orders.net_total", "orders.gross_total", gross_minus_net
+FROM ossie_query(['orders.order_count', 'orders.net_total', 'orders.gross_total', 'gross_minus_net'],
+                 ['customers.segment'])
+ORDER BY 1;
+----
+ENTERPRISE	1	160.00	200.00	40.00
+RETAIL	2	135.00	150.00	15.00
+
+# Multi-grain refusal: AGG(orders.order_count) has grain `orders` even though its body is COUNT(*)
+statement error
+SELECT ossie_compile(['orders_per_customer'], [], []);
+----
+different grains (customers, orders)
+
+# Dataset-scoped metric in a HAVING filter works when it matches the query grain
+query TR
+SELECT * FROM ossie_query(['orders.net_total'], ['customers.segment'], ['orders.order_count > 1']);
+----
+RETAIL	135.00
+
+# Model-scoped metric using AGG() also works in a HAVING filter
+query TR
+SELECT * FROM ossie_query(['orders.net_total'], ['customers.segment'], ['gross_minus_net > 20']);
+----
+ENTERPRISE	160.00
+
+# Filter referencing a metric of a DIFFERENT grain is refused rather than miscounted
+statement error
+SELECT ossie_compile(['orders.net_total'], ['customers.segment'], ['customers.customer_count > 0']);
+----
+aggregates at a different grain (customers, orders) than the query (orders)
+
+# Raw aggregate in a filter at a DIFFERENT grain is also refused rather than inflated
+statement error
+SELECT ossie_compile(['orders.net_total'], ['customers.segment'], ['SUM(customers.id) > 0']);
+----
+aggregates at a different grain (customers, orders) than the query (orders)
+
+# Raw aggregate in a filter at the SAME grain still works
+query TR
+SELECT * FROM ossie_query(['orders.net_total'], ['customers.segment'], ['SUM(orders.amount) > 140']);
+----
+ENTERPRISE	160.00
+
+# 2-part filter typo on a dataset-scoped metric suggests the dataset-scoped metric
+statement error
+SELECT ossie_compile(['orders.net_total'], ['customers.segment'], ['orders.net_tota > 0']);
+----
+Did you mean: "orders.net_total"
+
+# Filter calling AGG() directly is refused
+statement error
+SELECT ossie_compile(['orders.net_total'], [], ['AGG(orders.order_count) > 1']);
+----
+calls AGG(), which is only valid inside metric expressions
+
+# --- Rule 3: dataset field named `source` shadows the `source.` qualifier ----------------------------
+
+statement ok
+CREATE TABLE src_tbl(src_col VARCHAR, amount INT);
+
+statement ok
+INSERT INTO src_tbl VALUES ('web', 10), ('web', 20), ('app', 5);
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"src_ok","datasets":[{"name":"t","source":"memory.main.src_tbl","fields":[{"name":"source","expression":{"sql":"src_col"}}],"metrics":[{"name":"src_cnt","expression":{"sql":"COUNT(DISTINCT source)"}}]}]}')
+TO '{TEST_DIR}/src_field_ok.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/src_field_ok.json', validate_sources => true);
+
+query I
+SELECT * FROM ossie_query(['t.src_cnt']);
+----
+2
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"src_shadow","datasets":[{"name":"t","source":"memory.main.src_tbl","fields":[{"name":"source","expression":{"sql":"src_col"}}],"metrics":[{"name":"bad","expression":{"sql":"SUM(source.amount)"}}]}]}')
+TO '{TEST_DIR}/src_field_shadow.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/src_field_shadow.json');
+----
+declares a field named "source", which shadows the source qualifier
+
+# --- Load-time validation refusals for metric scoping, AGG(), and METRIC() ---------------------------
+
+# Rule 4: dataset field & dataset metric share one case-insensitive namespace
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"t","source":"s","fields":[{"name":"total","expression":{"sql":"total"}}],"metrics":[{"name":"TOTAL","expression":{"sql":"SUM(total)"}}]}]}')
+TO '{TEST_DIR}/ns_collision.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/ns_collision.json');
+----
+collides with a field of the same name
+
+# Rule 1: dataset-scoped metric cannot reference another dataset
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"SUM(b.y)"}}]},{"name":"b","source":"sb","fields":[{"name":"y","expression":{"sql":"y"}}]}]}')
+TO '{TEST_DIR}/ds_cross.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/ds_cross.json');
+----
+a dataset-scoped metric may only reference its own declared fields unqualified or source.<column>
+
+# Rule 1: dataset-scoped metric cannot reference undeclared unqualified column
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"SUM(raw_col)"}}]}]}')
+TO '{TEST_DIR}/ds_undecl.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/ds_undecl.json');
+----
+references undeclared field "raw_col"
+
+# Rule 1: dataset-scoped metric cannot reference another dataset metric
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}},{"name":"m2","expression":{"sql":"m1 + 1"}}]}]}')
+TO '{TEST_DIR}/ds_metric_ref.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/ds_metric_ref.json');
+----
+a dataset-scoped metric cannot reference another metric
+
+# Rule 5: model-scoped metric cannot reference source.column
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}]}],"metrics":[{"name":"bad","expression":{"sql":"SUM(source.x)"}}]}')
+TO '{TEST_DIR}/model_source_col.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/model_source_col.json');
+----
+model-scoped metrics cannot reference source columns
+
+# Rule 6: model-scoped metric cannot reference dataset metric directly without AGG()
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"bad","expression":{"sql":"a.m1 * 2"}}]}')
+TO '{TEST_DIR}/bare_ds_metric.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/bare_ds_metric.json');
+----
+references dataset-scoped metric "a.m1" directly; evaluate it with AGG(a.m1)
+
+# Rule 6: AGG() cannot take FILTER (WHERE ...)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"bad","expression":{"sql":"AGG(a.m1) FILTER (WHERE a.x > 0)"}}]}')
+TO '{TEST_DIR}/agg_filter.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/agg_filter.json');
+----
+calls AGG() with a FILTER clause
+
+# Rule 6: AGG() of a field is invalid
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}]}],"metrics":[{"name":"bad","expression":{"sql":"AGG(a.x)"}}]}')
+TO '{TEST_DIR}/agg_field.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/agg_field.json');
+----
+calls AGG(a.x), which is a field, not a dataset-scoped metric
+
+# Rule 6: AGG() of a model-scoped metric is invalid
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}]}],"metrics":[{"name":"m1","expression":{"sql":"SUM(a.x)"}},{"name":"bad","expression":{"sql":"AGG(m1)"}}]}')
+TO '{TEST_DIR}/agg_model_metric.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/agg_model_metric.json');
+----
+AGG() in a model-scoped metric may only evaluate a dataset-scoped metric as AGG(dataset.metric)
+
+# Rule 7 & Rule 9 (#726): AGG(source.measure) must be rejected on non-measure DuckDB table sources
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"AGG(source.total_revenue)"}}]}]}')
+TO '{TEST_DIR}/agg_source_measure.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/agg_source_measure.json');
+----
+requires a measure-relation source; DuckDB table and view sources do not expose measure columns
+
+# Rule 7: AGG() of a field in a dataset-scoped metric is invalid
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"AGG(x)"}}]}]}')
+TO '{TEST_DIR}/ds_agg_field.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/ds_agg_field.json');
+----
+in a dataset-scoped metric, AGG() may only take source.<measure>
+
+# AGG() in an OSSIE_SQL_2026 field expression is invalid
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"AGG(y)"}}]}]}')
+TO '{TEST_DIR}/field_agg.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/field_agg.json');
+----
+calls AGG(), which is only allowed in metric expressions
+
+# Reserved METRIC() (#774) is rejected in OSSIE_SQL_2026 expressions and filters
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"METRIC(SUM(x))"}}]}]}')
+TO '{TEST_DIR}/reserved_metric.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/reserved_metric.json');
+----
+calls METRIC(), which is reserved in OSSIE_SQL_2026
+
+# Reserved METRIC() OVER () and AGG() OVER () window forms are also rejected at load
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"bad","expression":{"sql":"METRIC(SUM(x)) OVER ()"}}]}]}')
+TO '{TEST_DIR}/reserved_metric_win.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/reserved_metric_win.json');
+----
+calls METRIC(), which is reserved in OSSIE_SQL_2026
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"AGG(y) OVER ()"}}]}]}')
+TO '{TEST_DIR}/field_agg_win.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/field_agg_win.json');
+----
+calls AGG(), which is only allowed in metric expressions
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"bad","expression":{"sql":"AGG(a.m1) OVER ()"}}]}')
+TO '{TEST_DIR}/model_agg_win.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/model_agg_win.json');
+----
+calls AGG() as a window function
+
+# AGG() of a non-aggregate dataset-scoped metric is refused (does not fabricate a grain)
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"scalar_only","expression":{"sql":"x * 2"}},{"name":"running","expression":{"sql":"SUM(x) OVER (ORDER BY x)"}},{"name":"total","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"agg_scalar","expression":{"sql":"AGG(a.scalar_only)"}},{"name":"agg_running","expression":{"sql":"AGG(a.running)"}}]}')
+TO '{TEST_DIR}/agg_edge.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/agg_edge.json');
+
+statement error
+SELECT ossie_compile(['agg_scalar'], [], []);
+----
+no requested metric contains an aggregate
+
+# Window metric referenced in a HAVING filter is refused cleanly (both dataset-scoped and model-scoped)
+statement error
+SELECT ossie_compile(['a.total'], ['a.x'], ['a.running > 0']);
+----
+Window metrics are not supported yet
+
+statement error
+SELECT ossie_compile(['a.total'], ['a.x'], ['agg_running > 0']);
+----
+Window metrics are not supported yet
+
+# AGG() nested inside an aggregate (or its FILTER clause) is rejected at load
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"bad","expression":{"sql":"SUM(AGG(a.m1))"}}]}')
+TO '{TEST_DIR}/nested_agg.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/nested_agg.json');
+----
+calls AGG() inside an aggregate function
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"x"}}],"metrics":[{"name":"m1","expression":{"sql":"SUM(x)"}}]}],"metrics":[{"name":"bad","expression":{"sql":"SUM(a.x) FILTER (WHERE AGG(a.m1) > 0)"}}]}')
+TO '{TEST_DIR}/nested_agg_filter.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/nested_agg_filter.json');
+----
+calls AGG() inside an aggregate function
+
+# Dataset-scoped metric names with SQL keywords or spaces are directly queryable as returned by ossie_metrics()
+statement ok
+CREATE TABLE kw_ds_tbl("group" VARCHAR, "total amt" INT);
+
+statement ok
+INSERT INTO kw_ds_tbl VALUES ('A', 42);
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"kw_ds","datasets":[{"name":"order","source":"memory.main.kw_ds_tbl","fields":[{"name":"group","expression":{"sql":"\"group\""}},{"name":"total amt","expression":{"sql":"\"total amt\""}}],"metrics":[{"name":"net rev","expression":{"sql":"SUM(\"total amt\")"}}]}]}')
+TO '{TEST_DIR}/kw_ds.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CALL ossie_load('{TEST_DIR}/kw_ds.json', validate_sources => true);
+
+query TI
+SELECT * FROM ossie_query(['order.net rev'], ['order.group']);
+----
+A	42
+
+# Schema-qualified aggregates cannot bypass allow_filter_functions => false
+statement error
+SELECT ossie_compile(['order.net rev'], ['order.group'], ['main.sum("order"."total amt") > 0']);
+----
+allow_filter_functions => true
+
+# Wrapping a metric inside an aggregate in a filter is refused rather than emitting nested aggregates
+statement error
+SELECT ossie_compile(['order.net rev'], ['order.group'], ['SUM("order"."net rev") > 0']);
+----
+inside an aggregate function
+
+# Named arguments cannot bypass METRIC() or REGEXP_LIKE() refusals
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"METRIC(arg := x)"}}]}]}')
+TO '{TEST_DIR}/named_metric.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/named_metric.json');
+----
+calls METRIC(), which is reserved in OSSIE_SQL_2026
+
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"x","expression":{"sql":"REGEXP_LIKE(s := x, p := ''a'')"}}]}]}')
+TO '{TEST_DIR}/named_regexp.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/named_regexp.json');
+----
+calls REGEXP_LIKE
+
+# Star expression '*' is not allowed in a field expression
+statement ok
+COPY (SELECT '{"version":"0.3.0.dev0","name":"m","datasets":[{"name":"a","source":"sa","fields":[{"name":"bad","expression":{"sql":"*"}}]}]}')
+TO '{TEST_DIR}/star_field.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+CALL ossie_load('{TEST_DIR}/star_field.json');
+----
+uses '*', which is not allowed in a field expression

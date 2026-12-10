@@ -11,6 +11,7 @@ namespace ossie {
 struct AIContext {
 	vector<string> synonyms;
 	string instructions;
+	vector<string> examples;
 };
 
 struct ModelExpression {
@@ -60,12 +61,38 @@ struct Field {
 	//! Ossie logical type (String/Integer/Decimal/...). May be empty. Independent of physical representation.
 	string datatype;
 	string label;
+	string display_name;
 	string description;
-	//! `dimension.is_time`
+	//! `dimension.is_time` (defaults to true for temporal datatypes unless explicitly false)
 	bool is_time = false;
 	AIContext ai_context;
+	//! `extended_metadata` properties (never change query results)
+	bool hidden = false;
+	vector<string> group_labels;
+	string default_aggregation;
+	string default_time_granularity;
 	//! False only if the expression is exactly a reference to this field's own name
 	bool is_computed;
+};
+
+struct Metric {
+	string name;
+	//! Empty for model-scoped metrics; declaring dataset name for dataset-scoped metrics (`datasets[].metrics`).
+	string dataset;
+	ModelExpression expression;
+	//! Optional logical datatype
+	string datatype;
+	string display_name;
+	string description;
+	AIContext ai_context;
+	//! `extended_metadata` properties (never change query results)
+	bool hidden = false;
+	vector<string> group_labels;
+	string desired_direction;
+
+	string QualifiedName() const {
+		return dataset.empty() ? name : dataset + "." + name;
+	}
 };
 
 struct Dataset {
@@ -80,10 +107,17 @@ struct Dataset {
 	AIContext ai_context;
 	vector<Field> fields;
 	case_insensitive_map_t<idx_t> field_index;
+	vector<Metric> metrics;
+	case_insensitive_map_t<idx_t> metric_index;
 
 	const Field *FindField(const string &field_name) const {
 		auto entry = field_index.find(field_name);
 		return entry == field_index.end() ? nullptr : &fields[entry->second];
+	}
+
+	const Metric *FindMetric(const string &metric_name) const {
+		auto entry = metric_index.find(metric_name);
+		return entry == metric_index.end() ? nullptr : &metrics[entry->second];
 	}
 
 	//! Appends a field and keeps field_index in sync. Use this rather than touching fields directly.
@@ -97,7 +131,8 @@ struct Dataset {
 	}
 };
 
-//! Derived from the endpoints' declared keys.
+//! Effective relationship cardinality derived from declared `primary_key` / `unique_keys`
+//! and verified against any explicitly declared `cardinality` on the relationship.
 enum class Cardinality : uint8_t { MANY_TO_ONE, ONE_TO_MANY, ONE_TO_ONE, MANY_TO_MANY };
 
 const char *CardinalityName(Cardinality cardinality);
@@ -109,21 +144,12 @@ struct Relationship {
 	vector<string> from_columns;
 	vector<string> to_columns;
 	AIContext ai_context;
-	//! Default to the most conservative value.
+	bool has_declared_cardinality = false;
 	Cardinality cardinality = Cardinality::MANY_TO_MANY;
 };
 
-struct Metric {
-	string name;
-	ModelExpression expression;
-	//! Optional logical datatype
-	string datatype;
-	string description;
-	AIContext ai_context;
-};
-
 struct Model {
-	//! Top-level `version:` of the Ossie document, e.g. "0.2.0.dev0".
+	//! Top-level `version:` of the Ossie document, e.g. "0.3.0.dev0".
 	string spec_version;
 	string name;
 	string description;

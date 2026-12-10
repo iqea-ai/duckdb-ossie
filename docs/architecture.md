@@ -20,9 +20,11 @@ compiles a query against it.
 ```
 src/
   model/       parser.cpp     JSON -> Model, expressions parsed to trees here
-               validate.cpp   structural checks over the parsed model
-               graph.cpp      relationship cardinality
+               dialect.cpp    OSSIE_SQL_2026 AST lowering to DuckDB
+               validate.cpp   structural & name-resolution checks over the parsed model
+               graph.cpp      relationship cardinality derivation and key verification
                catalog.cpp    source name splitting and catalog lookup
+               yaml.cpp       fkYAML -> JSON conversion
   compile/     compile.cpp    resolve -> grain -> plan joins -> rewrite -> emit
   functions/   load.cpp       ossie_load, plus OssieState
                describe.cpp   the four description table functions
@@ -34,14 +36,19 @@ src/
 
 `ossie_load` parses JSON with the yyjson DuckDB vendors, then:
 
-1. **Parse every expression into a tree.** Field and metric fragments go through
-   `Parser::ParseExpressionList` *at load*, so a malformed metric fails here rather than at some
-   later query. The tree is retained; the text is kept only for messages and introspection.
-2. **Validate structurally** — relationship endpoints resolve, join columns are declared fields,
-   metric columns are qualified and exist. Key columns are deliberately *not* checked against
-   declared fields, because the reference model keys `store_sales` on a column it never exposes.
-3. **Derive cardinality** for each relationship by matching `to_columns` against the target's
-   `primary_key` and every `unique_keys` entry, by set equality.
+1. **Parse every expression into a tree.** Field and metric fragments (from top-level `expression.sql`,
+   or `DUCKDB` / `ANSI_SQL` in `nonportable_dialects`) go through `Parser::ParseExpressionList` *at load*,
+   and `OSSIE_SQL_2026` trees are lowered in `dialect.cpp`, so malformed or unsupported expressions fail here
+   rather than at some later query. The tree is retained; the text is kept only for messages and
+   introspection.
+2. **Validate structurally** — relationship endpoints resolve, keys (`primary_key`, `unique_keys`) are
+   non-empty and case-insensitively unique, join columns and keys name declared dataset fields,
+   dataset-scoped metrics reference only own declared fields or `source.<column>`, model-scoped metrics
+   reference declared `dataset.field` or `AGG(dataset.metric)`, and `AGG(source.measure)` / `METRIC()` are
+   refused.
+3. **Derive and verify cardinality** for each relationship against each dataset's declared `primary_key`
+   and `unique_keys` — inferring cardinality from keys when `cardinality` is omitted, and falling back to
+   `many_to_many` when declared keys do not back a declared `ManyToOne`, `OneToMany`, or `OneToOne` edge.
 
 The result lands in `OssieState`, held in the database's `ObjectCache` rather than per connection —
 an MCP server answers on its own connection and must see a model loaded by the init script.
@@ -52,25 +59,27 @@ an MCP server answers on its own connection and must see a model loaded by the i
 renders the result with `ToString()`. Both `ossie_query` and `ossie_compile` go through it, so the
 SQL you inspect is the SQL that runs.
 
-**Resolve.** Metric names look up in the model. Dimensions and filters are parsed with
-`Parser::ParseExpressionList` rather than split on `.`, so quoted identifiers behave and a request
-never becomes spliced SQL.
+**Resolve.** Metric names look up model-scoped (`metric`) or dataset-scoped (`dataset.metric`) entries.
+Dimensions and filters are parsed with `Parser::ParseExpressionList` rather than split on `.`, so quoted
+identifiers behave and a request never becomes spliced SQL.
 
-**Grain.** Each aggregate's grain is the dataset that functionally determines the others it
-references — the one whose rows are counted once while the rest are replicated onto them. Every
-aggregate in a query must agree on one grain, and that grain becomes the root of the join tree. An
-aggregate with no column reference, like `COUNT(*)`, inherits the grain when exactly one exists.
+**Grain.** Each aggregate's grain is the dataset that functionally determines the others it references —
+the one whose rows are counted once while the rest are replicated onto them. Dataset-scoped metrics and
+`AGG(dataset.metric)` calls always have `dataset` as their grain (even for `COUNT(*)`). Every aggregate in
+a query — including metrics referenced in `HAVING` filters — must agree on one grain, and that grain
+becomes the root of the join tree. A model-scoped `COUNT(*)` inherits the grain when exactly one exists.
 
-**Plan joins.** BFS outward from the root over the relationship graph. Reaching a required dataset
-by a second, non-tree edge means two routes exist that could produce different numbers, so it
-refuses. Each planned edge is then checked for fan-out: travelling *toward* the unique side of a
-relationship matches at most one row, travelling away from it repeats rows of the grain and would
-inflate every aggregate.
+**Plan joins.** BFS outward from the root over the relationship graph (ignoring self-relationships).
+Reaching a required dataset by a second, non-tree edge means two routes exist that could produce different
+numbers, so it refuses. Each planned edge is then checked for fan-out against its verified cardinality:
+travelling *toward* the one-side matches at most one row, travelling away from it repeats rows of the grain
+and would inflate every aggregate.
 
-**Rewrite.** Each `dataset.field` reference is replaced by the field's own expression, with its
-inner columns qualified to the bound alias. This substitution is unconditional: a field's name is
-model-level and need not exist on the table — `customer_full_name` is really
-`c_first_name || ' ' || c_last_name`.
+**Rewrite.** Each `dataset.field` reference (in metrics, dimensions, filters, and join `ON` clauses) is
+replaced by the field's own expression, with its inner source columns qualified to the bound alias.
+Dataset-scoped metrics expand unqualified own fields and rewrite `source.<column>` directly to
+`<alias>.<column>` without field expansion; model-scoped `AGG(dataset.metric)` expands in a single pass so
+`source.<column>` is never re-expanded.
 
 **Emit.** A `SelectNode` with nested `JoinRef`s, `GROUP BY` over the dimensions, and predicates
 split between `WHERE` and `HAVING` depending on whether they contain an aggregate.

@@ -22,15 +22,17 @@ Apache Ossie semantic model fixtures
   (incubating) repository and are used as test data only. They are not part of the built
   extension and are not distributed in the released binary.
 
-  All are taken at apache/ossie commit 8dd6732da354f22ca71f16d82626a46039ecdcd9.
+  Taken verbatim from apache/ossie (commit c00b42c2c3078631510bf31d03f07f609909fe62) and
+  apache/ossie-converters (commit b5b08ac163f076b27be054fe65f48406c7927c09).
 
-    test/fixtures/conformance/ossie-schema.json                     from core-spec/
-    test/fixtures/conformance/orionbelt/tpcds_ossie.yaml            from converters/orionbelt/tests/fixtures/
-    test/fixtures/conformance/gooddata/ossie_tpcds.yaml             from converters/gooddata/tests/fixtures/
-    test/fixtures/conformance/omni/fixtureA_ossie.yaml              from converters/omni/tests/fixtures/
-    test/fixtures/conformance/databricks/ossie_fixtureA_ossie.yaml  from converters/databricks/java/src/test/resources/
-    test/fixtures/conformance/nvidia/sales.ossie.yaml               from converters/nvidia/tests/fixtures/
-    test/fixtures/conformance/examples/tpcds_semantic_model.yaml    from examples/
+    test/fixtures/conformance/ossie-schema.json                     from apache/ossie core-spec/
+    test/fixtures/conformance/examples/tpcds_semantic_model.yaml    from apache/ossie examples/
+    test/fixtures/conformance/examples/renamed_fields.yaml          from apache/ossie examples/
+    test/fixtures/conformance/orionbelt/tpcds_ossie.yaml            from apache/ossie-converters orionbelt/tests/fixtures/
+    test/fixtures/conformance/gooddata/ossie_tpcds.yaml             from apache/ossie-converters gooddata/tests/fixtures/
+    test/fixtures/conformance/omni/fixtureA_ossie.yaml              from apache/ossie-converters omni/tests/fixtures/
+    test/fixtures/conformance/databricks/databricks_first.ossie.yaml from apache/ossie-converters databricks/tests/fixtures/
+    test/fixtures/conformance/nvidia/sales.ossie.yaml               from apache/ossie-converters nvidia/tests/fixtures/
 
   Copyright The Apache Software Foundation.
   Licensed under the Apache License, Version 2.0.

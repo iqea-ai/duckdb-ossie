@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 
+#include <cmath>
 #include <fkYAML/node.hpp>
 
 namespace duckdb {
@@ -49,7 +50,7 @@ void EscapeJsonString(const std::string &value, string &out) {
 	out += '"';
 }
 
-void EmitJson(const fkyaml::node &node, string &out) {
+void EmitJson(const fkyaml::node &node, string &out, const string &context) {
 	if (node.is_mapping()) {
 		out += '{';
 		bool first = true;
@@ -66,7 +67,7 @@ void EmitJson(const fkyaml::node &node, string &out) {
 				EscapeJsonString(fkyaml::node::serialize(pair.first), out);
 			}
 			out += ':';
-			EmitJson(pair.second, out);
+			EmitJson(pair.second, out, context);
 		}
 		out += '}';
 		return;
@@ -79,7 +80,7 @@ void EmitJson(const fkyaml::node &node, string &out) {
 				out += ',';
 			}
 			first = false;
-			EmitJson(child, out);
+			EmitJson(child, out, context);
 		}
 		out += ']';
 		return;
@@ -97,7 +98,11 @@ void EmitJson(const fkyaml::node &node, string &out) {
 		return;
 	}
 	if (node.is_float_number()) {
-		out += StringUtil::Format("%.17g", node.as_float());
+		auto value = node.as_float();
+		if (!std::isfinite(value)) {
+			throw InvalidInputException("ossie_load: %s contains a non-finite float, which is not valid JSON", context);
+		}
+		out += StringUtil::Format("%.17g", value);
 		return;
 	}
 	// Everything else is a string scalar.
@@ -122,7 +127,7 @@ string YamlToJson(const string &yaml_text, const string &context) {
 		auto root = fkyaml::node::deserialize(yaml_text.begin(), yaml_text.end());
 		string json;
 		json.reserve(yaml_text.size() * 2);
-		EmitJson(root, json);
+		EmitJson(root, json, context);
 		return json;
 	} catch (const fkyaml::exception &ex) {
 		throw InvalidInputException("ossie_load: %s is not valid YAML: %s", context, ex.what());

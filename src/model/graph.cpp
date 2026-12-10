@@ -5,7 +5,7 @@ namespace ossie {
 
 namespace {
 
-//! Check for set equality: [a, b] and [b,a ] are treated as equivalent.
+//! Check for set equality: [a, b] and [b, a] are treated as equivalent.
 bool SameKey(const vector<string> &columns, const vector<string> &key) {
 	if (columns.size() != key.size() || key.empty()) {
 		return false;
@@ -42,9 +42,10 @@ const char *CardinalityName(Cardinality cardinality) {
 		return "one_to_many";
 	case Cardinality::ONE_TO_ONE:
 		return "one_to_one";
-	default:
+	case Cardinality::MANY_TO_MANY:
 		return "many_to_many";
 	}
+	return "many_to_many";
 }
 
 void ComputeCardinality(Model &model) {
@@ -55,14 +56,39 @@ void ComputeCardinality(Model &model) {
 		bool from_unique = IsUniqueKey(*from, relationship.from_columns);
 		bool to_unique = IsUniqueKey(*to, relationship.to_columns);
 
-		if (from_unique && to_unique) {
-			relationship.cardinality = Cardinality::ONE_TO_ONE;
-		} else if (to_unique) {
-			relationship.cardinality = Cardinality::MANY_TO_ONE;
-		} else if (from_unique) {
-			relationship.cardinality = Cardinality::ONE_TO_MANY;
-		} else {
-			relationship.cardinality = Cardinality::MANY_TO_MANY;
+		if (!relationship.has_declared_cardinality) {
+			if (from_unique && to_unique) {
+				relationship.cardinality = Cardinality::ONE_TO_ONE;
+			} else if (to_unique) {
+				relationship.cardinality = Cardinality::MANY_TO_ONE;
+			} else if (from_unique) {
+				relationship.cardinality = Cardinality::ONE_TO_MANY;
+			} else {
+				relationship.cardinality = Cardinality::MANY_TO_MANY;
+			}
+			continue;
+		}
+
+		// Declared cardinality is informational in the spec; require the corresponding declared
+		// primary_key / unique_keys to back it so a join cannot silently fan out and inflate aggregates.
+		switch (relationship.cardinality) {
+		case Cardinality::MANY_TO_ONE:
+			if (!to_unique) {
+				relationship.cardinality = Cardinality::MANY_TO_MANY;
+			}
+			break;
+		case Cardinality::ONE_TO_MANY:
+			if (!from_unique) {
+				relationship.cardinality = Cardinality::MANY_TO_MANY;
+			}
+			break;
+		case Cardinality::ONE_TO_ONE:
+			if (!from_unique || !to_unique) {
+				relationship.cardinality = Cardinality::MANY_TO_MANY;
+			}
+			break;
+		case Cardinality::MANY_TO_MANY:
+			break;
 		}
 	}
 }

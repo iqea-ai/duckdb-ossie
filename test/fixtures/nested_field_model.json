@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "nested_field_model",
   "datasets": [
     {
@@ -10,7 +10,7 @@
           "name": "k",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -22,7 +22,7 @@
           "name": "amt",
           "datatype": "Decimal",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "amt"
@@ -43,7 +43,7 @@
           "name": "k",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -55,7 +55,7 @@
           "name": "label",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "label"
@@ -67,7 +67,7 @@
           "name": "mid",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "label || 'M'"
@@ -79,7 +79,7 @@
           "name": "outer_f",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "mid || 'O'"
@@ -91,7 +91,7 @@
           "name": "deep",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "outer_f || 'D'"
@@ -103,7 +103,7 @@
           "name": "self_ref",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "label || label"
@@ -131,7 +131,7 @@
     {
       "name": "total",
       "expression": {
-        "dialects": [
+        "nonportable_dialects": [
           {
             "dialect": "ANSI_SQL",
             "expression": "SUM(sales.amt)"

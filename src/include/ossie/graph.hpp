@@ -5,7 +5,7 @@
 namespace duckdb {
 namespace ossie {
 
-//! Fills in each relationship's cardinality from the endpoints' declared keys.
+//! Infers and verifies relationship cardinalities against each dataset's declared primary_key / unique_keys.
 void ComputeCardinality(Model &model);
 
 } // namespace ossie

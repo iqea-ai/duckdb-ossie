@@ -21,9 +21,17 @@ void CompileFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 
 	for (idx_t row = 0; row < args.size(); row++) {
-		auto metrics = ToStringList(args.data[0].GetValue(row), "ossie_compile");
-		auto dimensions = ToStringList(args.data[1].GetValue(row), "ossie_compile");
-		auto filters = ToStringList(args.data[2].GetValue(row), "ossie_compile");
+		auto metrics_val = args.data[0].GetValue(row);
+		auto dimensions_val = args.data[1].GetValue(row);
+		auto filters_val = args.data[2].GetValue(row);
+		// Honor DEFAULT_NULL_HANDLING consistently for table-column NULLs as well as folded constant NULLs.
+		if (metrics_val.IsNull() || dimensions_val.IsNull() || filters_val.IsNull()) {
+			result.SetValue(row, Value(LogicalType::VARCHAR));
+			continue;
+		}
+		auto metrics = ToStringList(metrics_val, "ossie_compile");
+		auto dimensions = ToStringList(dimensions_val, "ossie_compile");
+		auto filters = ToStringList(filters_val, "ossie_compile");
 		CompileOptions options;
 		options.allow_filter_functions = ossie_state.AllowFilterFunctions();
 		auto sql = CompileToSQL(*model, metrics, dimensions, filters, options);

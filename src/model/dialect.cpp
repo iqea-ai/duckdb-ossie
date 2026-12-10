@@ -1,6 +1,7 @@
 #include "ossie/dialect.hpp"
 #include "ossie/names.hpp"
 
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/literal.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
@@ -138,10 +140,30 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 		return nullptr;
 	}
 	auto name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
-	static const char *const LOWERED[] = {"nvl",       "iff",        "nvl2",       "zeroifnull", "nullifzero",
-	                                      "charindex", "startswith", "endswith",   "to_date",    "to_timestamp",
-	                                      "dateadd",   "datediff",   "date_trunc", "concat",     "greatest",
-	                                      "least",     "regexp_like"};
+	static const char *const LOWERED[] = {"nvl",
+	                                      "iff",
+	                                      "nvl2",
+	                                      "zeroifnull",
+	                                      "nullifzero",
+	                                      "charindex",
+	                                      "startswith",
+	                                      "endswith",
+	                                      "to_date",
+	                                      "to_timestamp",
+	                                      "dateadd",
+	                                      "datediff",
+	                                      "date_trunc",
+	                                      "date_part",
+	                                      "concat",
+	                                      "greatest",
+	                                      "least",
+	                                      "regexp_like",
+	                                      "metric",
+	                                      "approx_percentile",
+	                                      "truncate",
+	                                      "regexp_count",
+	                                      "current_timestamp",
+	                                      "current_time"};
 	bool lowered = false;
 	for (auto candidate : LOWERED) {
 		lowered = lowered || name == candidate;
@@ -149,14 +171,40 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 	if (!lowered) {
 		return nullptr;
 	}
-	// Only now take the arguments out: a call left as it is must keep them. A named argument (name := value)
-	// is not part of the language, so such a call is left for DuckDB's binder to judge.
-	Children args;
+	if (name == "regexp_like") {
+		throw InvalidInputException(
+		    "%s calls REGEXP_LIKE, whose result OSSIE_SQL_2026 does not define: engines disagree on "
+		    "whether the pattern must match the whole string (Snowflake) or any part of it (Databricks, "
+		    "BigQuery). Use LIKE, or give the expression an ANSI_SQL variant that says which you mean",
+		    context);
+	}
+	if (name == "metric") {
+		throw InvalidInputException(
+		    "%s calls METRIC(), which is reserved in OSSIE_SQL_2026 for Layer 2 metric definitions and must not be "
+		    "called in model expressions",
+		    context);
+	}
+	// Only now inspect/take arguments: a call left as it is must keep them untouched.
 	for (auto &argument : function.GetArgumentsMutable()) {
 		if (argument.HasName()) {
 			return nullptr;
 		}
 	}
+	// DATE_PART / EXTRACT only need rewriting for DAYOFWEEK (ISO 8601: Monday = 1 .. Sunday = 7 per
+	// apache/ossie#848; DuckDB's dayofweek returns 0 = Sunday .. 6 = Saturday, while isodow is ISO 1..7).
+	if (name == "date_part") {
+		auto &fn_args = function.GetArgumentsMutable();
+		if (fn_args.size() != 2 || fn_args[0].GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
+			return nullptr;
+		}
+		auto &literal = fn_args[0].GetExpression().Cast<ConstantExpression>().GetLiteral();
+		if (literal.kind != LiteralKind::STRING || !StringUtil::CIEquals(literal.text, "dayofweek")) {
+			return nullptr;
+		}
+		fn_args[0].GetExpressionMutable() = ConstantExpression::String("isodow");
+		return nullptr;
+	}
+	Children args;
 	for (auto &argument : function.GetArgumentsMutable()) {
 		args.push_back(std::move(argument.GetExpressionMutable()));
 	}
@@ -223,12 +271,28 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 		auto is_diff = name == "datediff";
 		RequireArgumentCount(args, name, is_diff ? 3 : 2, is_diff ? 3 : 2,
 		                     is_diff ? "DATEDIFF(part, start_date, end_date)" : "DATE_TRUNC(part, date_expr)", context);
-		args[0] = ConstantExpression::String(DatePart(*args[0], name, context));
+		auto part = DatePart(*args[0], name, context);
+		args[0] = ConstantExpression::String(part);
+		if (is_diff && part == "week") {
+			// OSSIE_SQL_2026 (apache/ossie#816) defines week boundaries as DATE_TRUNC('week', ...) (Monday).
+			// DuckDB's datediff('week', Sun, Mon) returns 0; truncating both sides aligns on Monday boundaries.
+			auto trunc_week = [](unique_ptr<ParsedExpression> expr) {
+				Children trunc_args;
+				trunc_args.push_back(ConstantExpression::String("week"));
+				trunc_args.push_back(std::move(expr));
+				return Call("date_trunc", std::move(trunc_args));
+			};
+			args[1] = trunc_week(std::move(args[1]));
+			args[2] = trunc_week(std::move(args[2]));
+		}
 		return Call(name, std::move(args));
 	}
 	if (name == "concat") {
 		if (args.empty()) {
 			RequireArgumentCount(args, name, 1, NumericLimits<idx_t>::Maximum(), "CONCAT(str1, str2, ...)", context);
+		}
+		if (args.size() == 1) {
+			return make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(args[0]));
 		}
 		auto result = std::move(args[0]);
 		for (idx_t i = 1; i < args.size(); i++) {
@@ -237,20 +301,62 @@ unique_ptr<ParsedExpression> LowerFunction(FunctionExpression &function, const s
 		return result;
 	}
 	if (name == "greatest" || name == "least") {
+		RequireArgumentCount(args, name, 1, NumericLimits<idx_t>::Maximum(),
+		                     StringUtil::Upper(name) + "(val1, val2, ...)", context);
 		Children copies;
 		for (auto &argument : args) {
 			copies.push_back(argument->Copy());
 		}
 		return NullIfAnyNull(args, Call(name, std::move(copies)));
 	}
-	if (name == "regexp_like") {
-		throw InvalidInputException(
-		    "%s calls REGEXP_LIKE, whose result OSSIE_SQL_2026 does not define: engines disagree on "
-		    "whether the pattern must match the whole string (Snowflake) or any part of it (Databricks, "
-		    "BigQuery). Use LIKE, or give the expression an ANSI_SQL variant that says which you mean",
-		    context);
+	if (name == "approx_percentile") {
+		RequireArgumentCount(args, name, 2, 2, "APPROX_PERCENTILE(expr, p)", context);
+		return make_uniq<FunctionExpression>(Identifier("approx_quantile"), std::move(args),
+		                                     std::move(function.FilterMutable()), std::move(function.OrderByMutable()),
+		                                     function.Distinct());
+	}
+	if (name == "truncate") {
+		RequireArgumentCount(args, name, 1, 2, "TRUNCATE(x, d)", context);
+		return Call("trunc", std::move(args));
+	}
+	if (name == "regexp_count") {
+		RequireArgumentCount(args, name, 2, 2, "REGEXP_COUNT(str, pattern)", context);
+		Children len_args;
+		len_args.push_back(Call("regexp_extract_all", std::move(args)));
+		return Call("len", std::move(len_args));
+	}
+	if (name == "current_timestamp" || name == "current_time") {
+		RequireArgumentCount(args, name, 0, 0, StringUtil::Upper(name) + "()", context);
+		return Call("get_" + name, {});
 	}
 	return nullptr;
+}
+
+//! OSSIE_SQL_2026 (apache/ossie#587) defines default NULL placement in window ORDER BY as NULLS LAST for
+//! ASC and NULLS FIRST for DESC. DuckDB defaults to NULLS LAST for both and allows session overrides via
+//! default_null_order, so emit explicit NULLS FIRST / NULLS LAST whenever omitted.
+void LowerWindow(WindowExpression &window, const string &context) {
+	auto &qualified = window.GetQualifiedName();
+	if (qualified.Schema().empty() && qualified.Catalog().empty() &&
+	    StringUtil::CIEquals(window.FunctionName().GetIdentifierName(), "metric")) {
+		throw InvalidInputException(
+		    "%s calls METRIC(), which is reserved in OSSIE_SQL_2026 for Layer 2 metric definitions and must not be "
+		    "called in model expressions",
+		    context);
+	}
+	auto normalize = [](vector<OrderByNode> &orders) {
+		for (auto &order : orders) {
+			if (order.type == OrderType::ORDER_DEFAULT) {
+				order.type = OrderType::ASCENDING;
+			}
+			if (order.null_order == OrderByNullType::ORDER_DEFAULT) {
+				order.null_order =
+				    order.type == OrderType::DESCENDING ? OrderByNullType::NULLS_FIRST : OrderByNullType::NULLS_LAST;
+			}
+		}
+	};
+	normalize(window.OrderByMutable());
+	normalize(window.ArgOrdersMutable());
 }
 
 //! TIMESTAMP_NTZ is the language's wall-clock timestamp; DuckDB calls it TIMESTAMP.
@@ -279,6 +385,11 @@ void Lower(unique_ptr<ParsedExpression> &expr, const string &context) {
 	case ExpressionClass::CAST:
 		LowerCast(expr->Cast<CastExpression>());
 		break;
+	case ExpressionClass::WINDOW:
+		LowerWindow(expr->Cast<WindowExpression>(), context);
+		break;
+	case ExpressionClass::SUBQUERY:
+		throw InvalidInputException("%s contains a subquery, which OSSIE_SQL_2026 does not support", context);
 	default:
 		break;
 	}
@@ -288,6 +399,42 @@ void Lower(unique_ptr<ParsedExpression> &expr, const string &context) {
 
 void LowerOssieSql2026(unique_ptr<ParsedExpression> &expr, const string &context) {
 	Lower(expr, context);
+}
+
+bool IsAggregateName(const string &name) {
+	static const case_insensitive_set_t AGGREGATES {"sum",
+	                                                "count",
+	                                                "avg",
+	                                                "min",
+	                                                "max",
+	                                                "stddev",
+	                                                "stddev_pop",
+	                                                "stddev_samp",
+	                                                "variance",
+	                                                "var_pop",
+	                                                "var_samp",
+	                                                "median",
+	                                                "mode",
+	                                                "string_agg",
+	                                                "list",
+	                                                "first",
+	                                                "last",
+	                                                "bool_and",
+	                                                "bool_or",
+	                                                "arg_max",
+	                                                "arg_min",
+	                                                "quantile",
+	                                                "quantile_cont",
+	                                                "quantile_disc",
+	                                                "percentile_cont",
+	                                                "percentile_disc",
+	                                                "approx_count_distinct",
+	                                                "approx_quantile",
+	                                                "approx_percentile",
+	                                                "count_star",
+	                                                "product",
+	                                                "histogram"};
+	return AGGREGATES.find(name) != AGGREGATES.end();
 }
 
 } // namespace ossie

@@ -16,8 +16,10 @@ namespace {
 struct DescribeGlobalState : public GlobalTableFunctionState {
 	shared_ptr<Model> model;
 	idx_t offset = 0;
-	//! Only ossie_fields uses this, to walk fields nested inside datasets.
+	//! Used by ossie_fields and ossie_metrics to walk entries nested inside datasets.
 	idx_t dataset_offset = 0;
+	//! Used by ossie_metrics to switch from model-scoped metrics to dataset-scoped metrics.
+	bool scanning_dataset_metrics = false;
 };
 
 unique_ptr<GlobalTableFunctionState> DescribeInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -108,10 +110,32 @@ void DatasetsFunction(ClientContext &context, TableFunctionInput &data_p, DataCh
 
 unique_ptr<FunctionData> FieldsBind(ClientContext &context, TableFunctionBindInput &input,
                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	names = {"dataset", "name", "datatype", "is_time", "is_computed", "expression", "description", "synonyms"};
-	return_types = {
-	    LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN,
-	    LogicalType::BOOLEAN, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
+	names = {"dataset",
+	         "name",
+	         "datatype",
+	         "is_time",
+	         "is_computed",
+	         "expression",
+	         "description",
+	         "synonyms",
+	         "display_name",
+	         "hidden",
+	         "group_labels",
+	         "default_aggregation",
+	         "default_time_granularity"};
+	return_types = {LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::BOOLEAN,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR};
 	return nullptr;
 }
 
@@ -138,6 +162,13 @@ void FieldsFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 		output.data[5].Append(Value(field.expression.sql));
 		output.data[6].Append(Value(field.description));
 		output.data[7].Append(StringList(field.ai_context.synonyms));
+		output.data[8].Append(field.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(field.display_name));
+		output.data[9].Append(Value::BOOLEAN(field.hidden));
+		output.data[10].Append(StringList(field.group_labels));
+		output.data[11].Append(field.default_aggregation.empty() ? Value(LogicalType::VARCHAR)
+		                                                         : Value(field.default_aggregation));
+		output.data[12].Append(field.default_time_granularity.empty() ? Value(LogicalType::VARCHAR)
+		                                                              : Value(field.default_time_granularity));
 		count++;
 	}
 	output.CheckCardinality(count);
@@ -145,24 +176,59 @@ void FieldsFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 
 unique_ptr<FunctionData> MetricsBind(ClientContext &context, TableFunctionBindInput &input,
                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	names = {"name", "datatype", "expression", "description", "synonyms"};
-	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::LIST(LogicalType::VARCHAR)};
+	names = {"name",    "datatype",     "expression", "description",  "synonyms",
+	         "dataset", "display_name", "hidden",     "group_labels", "desired_direction"};
+	return_types = {LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR,
+	                LogicalType::VARCHAR,
+	                LogicalType::BOOLEAN,
+	                LogicalType::LIST(LogicalType::VARCHAR),
+	                LogicalType::VARCHAR};
 	return nullptr;
+}
+
+void AppendMetricRow(DataChunk &output, const Metric &metric) {
+	output.data[0].Append(Value(metric.QualifiedName()));
+	output.data[1].Append(metric.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(metric.datatype));
+	output.data[2].Append(Value(metric.expression.sql));
+	output.data[3].Append(Value(metric.description));
+	output.data[4].Append(StringList(metric.ai_context.synonyms));
+	output.data[5].Append(metric.dataset.empty() ? Value(LogicalType::VARCHAR) : Value(metric.dataset));
+	output.data[6].Append(metric.display_name.empty() ? Value(LogicalType::VARCHAR) : Value(metric.display_name));
+	output.data[7].Append(Value::BOOLEAN(metric.hidden));
+	output.data[8].Append(StringList(metric.group_labels));
+	output.data[9].Append(metric.desired_direction.empty() ? Value(LogicalType::VARCHAR)
+	                                                       : Value(metric.desired_direction));
 }
 
 void MetricsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<DescribeGlobalState>();
 	auto &metrics = state.model->metrics;
+	auto &datasets = state.model->datasets;
 
 	idx_t count = 0;
-	while (state.offset < metrics.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &metric = metrics[state.offset++];
-		output.data[0].Append(Value(metric.name));
-		output.data[1].Append(metric.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(metric.datatype));
-		output.data[2].Append(Value(metric.expression.sql));
-		output.data[3].Append(Value(metric.description));
-		output.data[4].Append(StringList(metric.ai_context.synonyms));
+	while (!state.scanning_dataset_metrics && count < STANDARD_VECTOR_SIZE) {
+		if (state.offset >= metrics.size()) {
+			state.scanning_dataset_metrics = true;
+			state.offset = 0;
+			state.dataset_offset = 0;
+			break;
+		}
+		AppendMetricRow(output, metrics[state.offset++]);
+		count++;
+	}
+	while (state.scanning_dataset_metrics && state.dataset_offset < datasets.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &dataset = datasets[state.dataset_offset];
+		if (state.offset >= dataset.metrics.size()) {
+			state.dataset_offset++;
+			state.offset = 0;
+			continue;
+		}
+		AppendMetricRow(output, dataset.metrics[state.offset++]);
 		count++;
 	}
 	output.CheckCardinality(count);
@@ -181,10 +247,10 @@ void RegisterDescribe(ExtensionLoader &loader, TableFunction function, const str
 void RegisterDescribeFunctions(ExtensionLoader &loader) {
 	RegisterDescribe(loader,
 	                 TableFunction("ossie_relationships", {}, RelationshipsFunction, RelationshipsBind, DescribeInit),
-	                 "List the loaded model's relationships with the cardinality derived from the endpoints' declared "
-	                 "keys. Ossie does not state cardinality; it is inferred by checking whether a relationship's join "
-	                 "columns match the target's primary_key or a unique_keys entry, and it is what makes a fan-out "
-	                 "join detectable.",
+	                 "List the loaded model's relationships with their key-verified cardinality (many_to_one, "
+	                 "one_to_many, one_to_one, or many_to_many). Cardinality is derived from declared primary_key "
+	                 "and unique_keys when omitted, and any declared cardinality that disagrees with declared keys "
+	                 "falls back to many_to_many so fan-out joins are refused.",
 	                 "SELECT name, from_dataset, to_dataset, cardinality FROM ossie_relationships()");
 	RegisterDescribe(loader, TableFunction("ossie_datasets", {}, DatasetsFunction, DatasetsBind, DescribeInit),
 	                 "List the loaded model's datasets: the source as written in the model, the source after "

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0.dev0",
+  "version": "0.3.0.dev0",
   "name": "field_cycle",
   "datasets": [
     {
@@ -10,7 +10,7 @@
           "name": "k",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "k"
@@ -22,7 +22,7 @@
           "name": "a",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "b || 'A'"
@@ -34,7 +34,7 @@
           "name": "b",
           "datatype": "String",
           "expression": {
-            "dialects": [
+            "nonportable_dialects": [
               {
                 "dialect": "ANSI_SQL",
                 "expression": "a || 'B'"
@@ -50,7 +50,7 @@
     {
       "name": "m",
       "expression": {
-        "dialects": [
+        "nonportable_dialects": [
           {
             "dialect": "ANSI_SQL",
             "expression": "COUNT(t.k)"
