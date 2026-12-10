@@ -1,8 +1,8 @@
 # Submodules are pinned to the commits recorded in the tree: there is deliberately no `branch`
 # entry, so `git submodule update` restores exactly these versions and `--remote` has nothing to
 # drift toward. DuckDB's parser/planner internals are not a stable API -- see docs/limitations.md.
-#   duckdb              v2.0.0          d54cbbe3df17e8e5ce68312f483b4155836112aa
-#   extension-ci-tools  v2.0-cyanoptera 78bd1e4abbd543822166d5b07644751ba1fc6e8d
+#   duckdb              v2.0.1          8d78114e90a53823803660bf821f6073ac87da8c
+#   extension-ci-tools  v2.0-cyanoptera 4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
 #   fkYAML              v0.4.4          1818a25156b9b1a65a9c9b6126631e2cd7cfa8f6
 [submodule "duckdb"]
 	path = duckdb
