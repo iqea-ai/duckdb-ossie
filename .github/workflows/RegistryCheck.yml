@@ -23,9 +23,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -39,10 +40,19 @@ jobs:
       - name: Speak MCP to the server, installing ossie from the registry
         run: python3 scripts/mcp_check.py
 
-      # Scheduled runs only: a manual run must not open issues. Reuses one open issue so a
-      # multi-day outage does not file one issue per day.
+  # The only job with a token that can write issues. It runs none of the code that the check
+  # downloads or builds, so that code never sees this token.
+  # Scheduled runs only: a manual run must not open issues. Reuses one open issue so a
+  # multi-day outage does not file one issue per day.
+  report-failure:
+    name: Report failure in a GitHub issue
+    needs: registry-mcp
+    if: always() && needs.registry-mcp.result == 'failure' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
       - name: Report failure in a GitHub issue
-        if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
