@@ -119,17 +119,18 @@ message arriving later — not a wrong answer.
 
 ## Known DuckDB defects
 
-**Intervals of 30 days and one month are treated as the same expression.** DuckDB's optimizer
+**Fixed in DuckDB 2.0.1: intervals of 30 days and one month were treated as the same expression.** This
+extension builds against 2.0.1, where it no longer applies. It remains in DuckDB 1.5.5, 1.5.6 and 2.0.0,
+so it affects a 0.2.0 build on 1.5.6 and any 0.3.0 build on 2.0.0. In those versions DuckDB's optimizer
 folds `INTERVAL 30 DAY` and `INTERVAL 1 MONTH` to constants, compares them with a month normalised
 to 30 days, and merges the two expressions as duplicates, so a query that asks for both gets
 whichever comes first, twice. Adding a month to 2024-01-31 should give 2024-02-29, and does when
-asked alone. This is DuckDB 1.5.5, 1.5.6 and 2.0.0 with no extension loaded, and it affects `ANSI_SQL`
-models (`d + INTERVAL 30 DAY` beside `d + INTERVAL 1 MONTH`) as much as `OSSIE_SQL_2026` ones
-(`DATEADD(day, 30, d)` beside `DATEADD(month, 1, d)`). Disabling the `common_subexpressions`
-optimizer gives the right answer. `test/sql/ossie_sql_2026.test` pins the current behaviour, so an
-upgrade that fixes it fails there and this entry can go. Minimal repro:
+asked alone. It affects `ANSI_SQL` models (`d + INTERVAL 30 DAY` beside `d + INTERVAL 1 MONTH`) as much
+as `OSSIE_SQL_2026` ones (`DATEADD(day, 30, d)` beside `DATEADD(month, 1, d)`). Disabling the
+`common_subexpressions` optimizer gives the right answer there. `test/sql/ossie_sql_2026.test` asserts
+the 2.0.1 result, and fails on 2.0.0. Minimal repro on those versions:
 
 ```sql
 CREATE TABLE t AS SELECT DATE '2024-01-31' AS d;
-SELECT d + INTERVAL 30 DAY, d + INTERVAL 1 MONTH FROM t;   -- 2024-03-01 | 2024-03-01
+SELECT d + INTERVAL 30 DAY, d + INTERVAL 1 MONTH FROM t;   -- 2.0.0: 2024-03-01 | 2024-03-01; 2.0.1: 2024-03-01 | 2024-02-29
 ```

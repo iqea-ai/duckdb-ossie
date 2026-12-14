@@ -79,16 +79,13 @@ SELECT "o.id", "o.month_later" FROM ossie_query(['order_count'], ['o.id', 'o.mon
 2	2024-03-15 00:00:00
 3	2024-03-29 00:00:00
 
-# KNOWN DUCKDB DEFECT, pinned so that an upgrade which fixes it fails here and docs/limitations.md gets
-# updated. DuckDB's optimizer folds INTERVAL 30 DAY and INTERVAL 1 MONTH to constants, judges them equal
-# (it compares intervals with a month normalised to 30 days), and merges the two expressions, so whichever
-# comes first wins. Row 1 should read 2024-03-01 and 2024-02-29. Plain DuckDB does the same with no
-# extension loaded; disabling the common_subexpressions optimizer gives the right answer. This is wrong
-# for ANSI_SQL models too, and is listed in docs/limitations.md.
+# DuckDB up to 2.0.0 folded INTERVAL 30 DAY and INTERVAL 1 MONTH into one expression (it compared a month
+# as 30 days), so row 1 read 2024-03-01 twice. DuckDB 2.0.1 fixed it; this asserts the right answer. On
+# 2.0.0 this query returns 2024-03-01 | 2024-03-01 and fails.
 query IT
 SELECT "o.due", "o.month_later" FROM ossie_query(['order_count'], ['o.id', 'o.due', 'o.month_later']) WHERE "o.id" = 1;
 ----
-2024-03-01 00:00:00	2024-03-01 00:00:00
+2024-03-01 00:00:00	2024-02-29 00:00:00
 
 query ITT
 SELECT "o.id", "o.launch", "o.launch_ts" FROM ossie_query(['order_count'], ['o.id', 'o.launch', 'o.launch_ts']) ORDER BY 1;

@@ -9,7 +9,7 @@ Ossie semantic model files — YAML or JSON — and answers semantic queries aga
 DuckDB, from a single binary, with no infrastructure. This extension also exposes the
 semantic layer via MCP.
 
-**This extension works with DuckDB v2.0.0.** On DuckDB v1.5.6, `INSTALL ossie FROM community` gives the 0.2.0 build.
+**This extension works with DuckDB v2.0.1.** On DuckDB v1.5.6, `INSTALL ossie FROM community` gives the 0.2.0 build.
 
 Ossie is a vendor-neutral file format for semantic models: `datasets` bound to physical tables,
 `fields`, declared `relationships`, and `metrics` written as aggregate expressions. It describes
@@ -122,14 +122,14 @@ refused with *Tool not found*. `scripts/mcp_check.py` asserts this on every push
 ## Building & Contributing
 
 No vcpkg and no build-time dependency fetching. JSON parsing uses the yyjson DuckDB already vendors;
-YAML support is a single vendored header ([third_party/fkyaml](third_party/fkyaml), MIT).
+YAML support is a single header vendored as a git submodule ([third_party/fkYAML](third_party/fkYAML), MIT).
 
 ```sh
 git submodule update --init --recursive
 make
 ```
 
-Submodules are pinned by recorded commit (DuckDB `v2.0.0`). DuckDB's parser and planner internals
+Submodules are pinned by recorded commit (DuckDB `v2.0.1`). DuckDB's parser and planner internals
 are not a stable API, so the pin is deliberate and upgrades are expected to need work. The first
 build compiles DuckDB from source and takes a while; later builds are incremental.
 
@@ -140,7 +140,7 @@ make test
 For the architecture and how to work on the compiler, see
 [docs/architecture.md](docs/architecture.md).
 
-Issues and pull requests are welcome — most of all for semantic models this extension misinterpets,
+Issues and pull requests are welcome — most of all for semantic models this extension misinterprets,
 since models written by other implementers are the only ones that can catch a disagreement about
 the format. Refer to [CONTRIBUTING.md](CONTRIBUTING.md).
 
