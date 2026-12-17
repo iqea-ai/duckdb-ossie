@@ -39,6 +39,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -92,6 +94,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # upload-artifact@v4 collapses to the least common ancestor of the paths it was given, so the
       # artifact holds a bare ossie.duckdb_extension, not the build/release/... tree it came from.
